@@ -36,7 +36,7 @@
   <div class="hero">
     <div class="wrap">
       <p class="status"><strong>Beta</strong> v0.3.0, open source under MIT</p>
-      <h1>Ask your assistant about your money. It can only read it.</h1>
+      <h1>Ask your assistant about your money. It can't move any of it.</h1>
       <p class="lede">An MCP server you run yourself. It syncs your bank accounts, cards, investments and loans from Pluggy (through the free MeuPluggy connector, Brazilian Open Finance) into an encrypted database on your own disk, and lets Claude answer questions about spending, bills, recurring charges, net worth and the cash you'll have next month. If you run a company, your personal and business money are kept apart.</p>
       <div class="actions">
         <a class="btn btn-primary" href="https://github.com/TrainedLoop/cashbook-mcp/blob/main/docs/tutorial.md">Set it up</a>
@@ -50,7 +50,7 @@
       <ul class="pillars">
         <li>
           <h2>Read-only toward your banks</h2>
-          <p>The server never changes anything at Pluggy. The only local write is the assistant fixing a transaction's classification after asking you: journaled, capped and reversible. The SQL tool accepts a single SELECT in a locked-down sandbox.</p>
+          <p>The server never changes anything at Pluggy. In the local database, after asking you, the assistant can fix a transaction's classification, link a currency conversion and fill the manual accounts you create. All of it is journaled and reversible. The SQL tool accepts a single SELECT in a locked-down sandbox.</p>
         </li>
         <li>
           <h2>Your data, your disk</h2>
@@ -78,6 +78,8 @@
             <tr><td><code>find_recurring</code>, <code>recurring_changes</code></td><td>Recurring charges; price increases, new, stopped and duplicate charges</td></tr>
             <tr><td><code>list_changes</code></td><td>What changed since the last run, so scheduled routines resume where they stopped</td></tr>
             <tr><td><code>review_classification</code>, <code>reclassify_transactions</code>, <code>undo_reclassification</code></td><td>Transactions the server is unsure about; fix their kind or category, undo a batch</td></tr>
+            <tr><td><code>preview_import</code>, <code>commit_import</code>, <code>undo_import</code></td><td>Fill an account Pluggy does not reach from a statement in any format; the rows are checked against its balances</td></tr>
+            <tr><td><code>link_transfer</code>, <code>list_transfer_links</code></td><td>Currency conversions between your own accounts, so money received abroad counts once; totals in BRL, split by currency</td></tr>
             <tr><td><code>list_bills</code>, <code>list_investments</code>, <code>list_loans</code></td><td>Cards, investments and loans</td></tr>
             <tr><td><code>describe_schema</code>, <code>query_sql</code></td><td>The schema, and SELECT-only SQL over it</td></tr>
           </tbody>

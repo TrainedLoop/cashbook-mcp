@@ -2,7 +2,7 @@
 
 # Stage 1: build the admin SPA. vite writes to ../src/cashbook_mcp/admin_web/static,
 # which resolves to /build/src/cashbook_mcp/admin_web/static from /build/web.
-FROM node:24-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9 AS web
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS web
 WORKDIR /build/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci

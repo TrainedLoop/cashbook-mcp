@@ -7,6 +7,7 @@ import pytest
 
 from cashbook_mcp.pluggy.client import PluggyError
 from cashbook_mcp.store.db import Database
+from cashbook_mcp.store.reclassify import reclassify, undo
 from cashbook_mcp.store.sync import (
     MEUPLUGGY_CONNECTOR_ID,
     Syncer,
@@ -321,6 +322,19 @@ async def test_disconnect_deletes_all_alias_rows(syncer, fake, db):
     assert set(alias_counts(db, "a").values()) == {0}
     assert alias_counts(db, "b")["transactions"] == 1
     assert [c.alias for c in syncer.connections()] == ["b"]
+
+
+async def test_disconnect_deletes_the_reclassification_items(syncer, fake, db, clock):
+    for item in ("item-a", "item-b"):
+        fake.add_item(item)
+        fake.add_tx(f"{item}-bank", f"tx-{item}", "2026-10-01")
+        await syncer.add_connection(item, item)
+    batch = reclassify(
+        db, ["tx-item-a", "tx-item-b"], "fee", None, now=clock(), tz=TZ, daily_cap=10
+    )
+    await syncer.disconnect("item-a")
+    assert rows(db, "SELECT transaction_id FROM classification_change_items") == [("tx-item-b",)]
+    assert undo(db, batch["change_id"], now=clock())["reverted"] == 1
 
 
 async def test_disconnect_reclassifies_the_other_connections(syncer, fake, db):

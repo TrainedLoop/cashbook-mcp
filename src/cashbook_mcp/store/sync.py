@@ -57,6 +57,7 @@ _ALIAS_TABLES = (
     "account_settings",
     "classification_overrides",  # the classification_changes journal stays
     "category_overrides",
+    "classification_change_items",
 )
 # Columns that the merge never overwrites on conflict; classification owns them.
 _KEEP_ON_CONFLICT = {"id", "kind", "kind_reason"}

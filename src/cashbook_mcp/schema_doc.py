@@ -213,6 +213,18 @@ COLUMN_DOCS: dict[str, dict[str, str]] = {
         "changed some again).",
         "undone_at": "UTC timestamp when the batch was undone; null while it stands.",
     },
+    "classification_change_items": {
+        "change_id": "Batch (classification_changes.change_id).",
+        "transaction_id": "Transaction the batch changed (transactions.id).",
+        "alias": _ROW_META["alias"],
+        "kind_changed": "True when the batch changed this transaction's kind.",
+        "old_kind": "Manual kind the transaction had before the batch; null = automatic classification.",
+        "old_kind_change_id": "Batch that had set old_kind; null when old_kind is null.",
+        "category_changed": "True when the batch changed this transaction's category.",
+        "category_dropped": "True when the batch set the provider's own category, dropping the override.",
+        "old_category": "Manual category before the batch; null = the provider's category.",
+        "old_category_change_id": "Batch that had set old_category, or that had dropped the override (then old_category is null); null = none.",
+    },
     "classification_overrides": {
         "transaction_id": "Transaction with a manual kind (transactions.id); one row per transaction.",
         "alias": _ROW_META["alias"],

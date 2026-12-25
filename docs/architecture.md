@@ -8,6 +8,7 @@ claude.ai --HTTPS--> tunnel (Funnel) --> container :8743
                                           |- /admin        SPA + JSON API (Google login, session cookie)
                                           |- /health
                                           `- sync task --> Pluggy API (GET, POST /auth, POST /connect_token)
+                                                       --> Banco Central (public exchange rates)
 data/cashbook.duckdb (encrypted)   secrets/ (read-only mount)
 ```
 
@@ -29,12 +30,18 @@ src/cashbook_mcp/
   pluggy/
     client.py      HTTP client: API key cache/renewal, pagination, 429/Retry-After, bounded concurrency
     normalize.py   Pluggy JSON -> domain models (sign convention)
+  fx/
+    ptax.py        HTTP client for the official exchange rates
+    links.py       Finds the two sides of a currency conversion
   store/
     db.py          Encrypted DuckDB file: open, lock down, writer and reader connections
     migrations/    Numbered SQL migrations
     sync.py        Per-connection load and merge
     scheduler.py   Startup load, daily refresh, hourly check
-    reclassify.py  The local write path: overrides, journal, undo, daily cap
+    rates.py       Keeps the stored exchange rates up to date
+    reclassify.py  Local labels: overrides, journal, undo, daily cap
+    imports.py     Manual accounts: preview, commit, undo, balances
+    links.py       link_transfer, undo, suggestions
   analysis/
     filters.py     Shared transaction filters
     listing.py     Connections, accounts, bills, investments, loans
@@ -67,7 +74,7 @@ web/               React + TypeScript + Vite admin SPA
 
 ## Scopes and `v_flows`
 
-Each connection has a role, `personal` or `business` (suggested from a 14-digit owner tax id when it is added, confirmed by the owner). The view `v_flows` is the one definition of income, spending, refunds and the money moving between personal and business: every row gets a `flow` (`income`, `spending`, `refund`, `from_business`, `to_business`, `from_personal`, `to_personal`, `internal`, `investment`, `card_payment`, `foreign`) plus `spend_amount` and `income_amount`. `analysis/metrics.py` turns a scope into a filter over it:
+Each connection has a role, `personal` or `business` (suggested from a 14-digit owner tax id when it is added, confirmed by the owner). The view `v_flows` is the one definition of income, spending, refunds and the money moving between personal and business: every row gets a `flow` (`income`, `spending`, `refund`, `from_business`, `to_business`, `from_personal`, `to_personal`, `internal`, `investment`, `card_payment`, `foreign`) plus `spend_amount` and `income_amount`, both in BRL. Rows in another currency are valued at the official rate of their day (`fx_rate`, `amount_brl`); `foreign` is left for rows without a rate, which are counted apart. `analysis/metrics.py` turns a scope into a filter over it:
 
 - `personal` (default): personal connections. Income includes what came from the business, reported apart as `from_business`; payments to the business are reported apart as `to_business`.
 - `business`: business connections. Owner draws (`to_personal`) and contributions (`from_personal`) are reported apart, not as spending.
@@ -80,12 +87,27 @@ Kind `one_off` is manual only (classification never assigns it) and gets flow `o
 Kinds are derived inside one write transaction after every load, role or purpose change and reclassification, in this order:
 
 1. per-transaction rules: bill matches, own-account and owner tax id matches, Pluggy category kinds, then the sign. On an account marked `investment`, an unidentified movement becomes `investment` (`investment_account`) instead of spending or income;
-2. manual overrides (`manual:<change_id>`);
-3. pairing of an outflow and an inflow of the same amount within three days across own accounts (`paired_with:<id>`). Pairing only rewrites guessed kinds; manual sides are never rewritten. A manual `internal_transfer`, `card_bill_payment` or `investment` side counts as evidence; any other manual kind (including `one_off`) rules the pair out.
+2. links between the two sides of a transfer (`linked:<id>`, see below), unless a manual kind says otherwise;
+3. manual overrides (`manual:<change_id>`);
+4. pairing of an outflow and an inflow of the same amount within three days across own accounts (`paired_with:<id>`). Pairing only rewrites guessed kinds; manual sides are never rewritten. A manual `internal_transfer`, `card_bill_payment` or `investment` side counts as evidence; any other manual kind (including `one_off`) rules the pair out.
 
-## The local write path
+After that, clear currency conversions still without a link get one, and the kinds are derived again.
 
-Toward Pluggy the server is read-only. Locally there is exactly one write path available to the agent: `reclassify_transactions` sets the `kind` and/or the category of specific transactions. Each call is one journaled batch (`classification_changes`, with a short cleaned note) plus overrides per transaction: kinds in `classification_overrides`, categories in `category_overrides`, so a batch that changes one never erases the other. A category override only relabels the transaction in `v_flows` (`pluggy_category` becomes the effective category, `pluggy_category_original` keeps the provider's, `category_overridden` flags it); it never changes the kind, and classification keeps reading the provider's category. Valid categories are the ones present in the store plus `EXTRA_CATEGORIES` (Rent, Housing, Utilities, Education, Childcare); anything else is rejected with `bad_category`. `undo_reclassification` puts back, for each kind and category override that still points to the batch, the manual label it replaced (journaled per transaction in `classification_change_items`; none means automatic classification or the provider's category; batches journaled before that table existed just lose their overrides), and a later batch replaces an earlier one for the same transaction and field. Batches are limited to 200 ids and the day to `MAX_RECLASSIFY_PER_DAY` changed transactions (calendar day in `TZ`). Notes are agent-written text, cleaned and returned marked as notes. Everything else in the store, and every request to Pluggy, stays out of the agent's reach. `review_classification` lists what the server is unsure about, with hints (kinds and categories) from earlier manual changes, and flags transactions whose counterpart was recategorized before (`same_payee_recategorized`); the server never applies a hint or a rule.
+## Manual accounts and other currencies
+
+A manual connection (`connections.source = 'manual'`) is an account the owner creates in `/admin` and nothing syncs. The agent reads a statement, in whatever format, and sends its rows:
+
+- `preview_import` validates them and stores nothing. With the statement's balances, opening plus rows must equal closing to the cent; without them the import is marked unverified. Rows already stored are recognized by the statement's own id, else by counting rows of the same date and amount. Previews live in memory for 30 minutes.
+- `commit_import` stores exactly the previewed rows, or refuses if the store changed meanwhile. `import_items` records every row of the statement, including those already stored, so `undo_import` only removes rows no other standing import covers. Daily balances are recomputed from the standing imports after each change.
+- Limits: 500 rows per import and 5,000 per day.
+
+A client paying 1,000 USD that is later converted must count once. Income is counted when the client pays, at that day's rate, and the conversion is a transfer. `fx/links.py` compares money out of one own bank account with money into another, in different currencies, at the official rate of the day the money left. A pair is linked automatically when the money arrives 0 to 5 days later, within 3% of the rate, both accounts have the same role, neither side has a manual kind or names another person's CPF, and neither fits another pair of the same 5 days within 5%. Pairs up to 10 days and 5% that miss one of those conditions are suggested in `review_classification` (`possible_conversions`). `link_transfer` sets a link by hand, up to 10% from the rate; `undo_transfer_link` undoes any, and that pair is not linked automatically again. What a conversion gained or lost against the official rate is reported as `fx_result` and is in no total.
+
+Rates are the PTAX closing sell rate from the Banco Central's public API, stored in `fx_rates`, read after each full load, hourly after a failure and before an import. A day without a rate uses the last one before it. The request carries a currency and dates only, and is not made while everything is in BRL. Income and spending use the rate of their day, balances the rate of the day shown. `cash_forecast` stays in BRL only: money abroad does not pay a local bill until it is converted.
+
+## Reclassification
+
+Toward Pluggy the server is read-only. The labels the agent can change go through one path: `reclassify_transactions` sets the `kind` and/or the category of specific transactions. Each call is one journaled batch (`classification_changes`, with a short cleaned note) plus overrides per transaction: kinds in `classification_overrides`, categories in `category_overrides`, so a batch that changes one never erases the other. A category override only relabels the transaction in `v_flows` (`pluggy_category` becomes the effective category, `pluggy_category_original` keeps the provider's, `category_overridden` flags it); it never changes the kind, and classification keeps reading the provider's category. Valid categories are the ones present in the store plus `EXTRA_CATEGORIES` (Rent, Housing, Utilities, Education, Childcare); anything else is rejected with `bad_category`. `undo_reclassification` puts back, for each kind and category override that still points to the batch, the manual label it replaced (journaled per transaction in `classification_change_items`; none means automatic classification or the provider's category; batches journaled before that table existed just lose their overrides), and a later batch replaces an earlier one for the same transaction and field. Batches are limited to 200 ids and the day to `MAX_RECLASSIFY_PER_DAY` changed transactions (calendar day in `TZ`). Notes are agent-written text, cleaned and returned marked as notes. Together with imports into manual accounts and links, this is all the agent can write: data that came from a bank, and every request to Pluggy, stay out of its reach. `review_classification` lists what the server is unsure about, with hints (kinds and categories) from earlier manual changes, and flags transactions whose counterpart was recategorized before (`same_payee_recategorized`); the server never applies a hint or a rule.
 
 ## The SQL tool
 

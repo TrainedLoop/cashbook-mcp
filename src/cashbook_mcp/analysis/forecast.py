@@ -39,7 +39,7 @@ def _inflow(db: Database, today: date, scope: Scope) -> Decimal:
     for back in (3, 2, 1):
         first = _month_start(today, -back)
         last = _month_start(today, -back + 1) - timedelta(days=1)
-        total += totals(db, first, last, scope)["income"]
+        total += totals(db, first, last, scope, base_only=True)["income"]
     return (total / 3).quantize(_ZERO)
 
 

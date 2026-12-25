@@ -406,8 +406,10 @@ def admin_routes(ctx: AdminContext) -> list[Route]:
     reloads = _Reloads()
     signer = Signer(ctx.key)
 
-    async def aliases() -> set[str]:
-        return {c.alias for c in await asyncio.to_thread(ctx.syncer.connections)}
+    async def aliases(*, synced: bool = False) -> set[str]:
+        """Stored aliases; synced leaves out manual accounts, which have nothing to reload."""
+        conns = await asyncio.to_thread(ctx.syncer.connections)
+        return {c.alias for c in conns if not synced or c.source != "manual"}
 
     async def known_alias(request: Request) -> str | None:
         alias = request.path_params.get("alias", "")
@@ -664,6 +666,27 @@ def admin_routes(ctx: AdminContext) -> list[Route]:
         reloads.start(alias, partial(ctx.syncer.load, alias))
         return _json({"alias": alias, "started": True}, 201)
 
+    async def add_manual(request: Request) -> Response:
+        """Create a manual account. Only the owner can, here: the MCP tools fill it but never create one."""
+        s = checked_mutation(request, ctx)
+        if isinstance(s, Response):
+            return s
+        body = await _json_body(request)
+        if isinstance(body, Response):
+            return body
+        if not {"alias", "name", "currency", "role"} <= set(body):
+            return _error("bad_request", 400)
+        if not all(isinstance(body[k], str) for k in ("alias", "name", "currency", "role")):
+            return _error("bad_request", 400)
+        try:
+            await asyncio.to_thread(
+                ctx.syncer.add_manual, body["alias"], body["name"], body["currency"], body["role"]
+            )
+        except ValidationError as exc:
+            return _error(exc.code, 422)
+        log.info("admin manual account added alias=%s", body["alias"])
+        return _json({"alias": body["alias"]}, 201)
+
     async def set_role(request: Request) -> Response:
         s = checked_mutation(request, ctx)
         if isinstance(s, Response):
@@ -715,6 +738,8 @@ def admin_routes(ctx: AdminContext) -> list[Route]:
         alias = await known_alias(request)
         if alias is None:
             return _error("not_found", 404)
+        if alias not in await aliases(synced=True):
+            return _error("manual_account", 409)
         if not reloads.start(alias, partial(ctx.syncer.load, alias)):
             return _error("reload_in_progress", 409)
         return _json({"started": True}, 202)
@@ -723,7 +748,7 @@ def admin_routes(ctx: AdminContext) -> list[Route]:
         s = checked_mutation(request, ctx)
         if isinstance(s, Response):
             return s
-        known = sorted(await aliases())
+        known = sorted(await aliases(synced=True))
         started = [a for a in known if reloads.start(a, partial(ctx.syncer.load, a))]
         if known and not started:
             return _error("reload_in_progress", 409)
@@ -752,6 +777,7 @@ def admin_routes(ctx: AdminContext) -> list[Route]:
         route("/admin/api/session", session_info, "GET"),
         route("/admin/api/connections", connections, "GET"),
         route("/admin/api/connections", add_connection, "POST"),
+        route("/admin/api/connections/manual", add_manual, "POST"),
         route("/admin/api/connections/preview", preview, "POST"),
         route("/admin/api/connections/discover", discover, "POST"),
         route("/admin/api/connect-token", connect_token, "POST"),

@@ -55,7 +55,12 @@ export default function DisconnectDialog({ alias, onClose, onDone }: Props) {
         <h2 id="dc-title">Disconnect {alias}</h2>
         {impact && (
           <>
-            {impact.before_window > 0 ? (
+            {impact.manual ? (
+              <p className="warning">
+                This account is filled by hand and this is the only copy on this server: to have it back you would
+                import every statement again.
+              </p>
+            ) : impact.before_window > 0 ? (
               <p className="warning">
                 {impact.before_window} transactions before {impact.window_start} are no longer provided by Pluggy and
                 will be lost.

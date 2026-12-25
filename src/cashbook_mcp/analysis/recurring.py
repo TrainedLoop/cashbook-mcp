@@ -59,8 +59,8 @@ def is_stopped(expected: date, cadence: int, today: date) -> bool:
 
 def _fetch_groups(
     db: Database, today: date, months: int, scope: Scope | None = None
-) -> tuple[dict[tuple[str, str], list[tuple]], set[tuple[str, str]]]:
-    """Rows of the window grouped by (normalized key, direction), plus the groups with flagged text.
+) -> tuple[dict[tuple[str, str, str], list[tuple]], set[tuple[str, str, str]]]:
+    """Rows of the window grouped by (normalized key, direction, currency), plus the groups with flagged text.
 
     With a scope, rows come from v_flows filtered by connection role, BRL only.
     """
@@ -74,7 +74,7 @@ def _fetch_groups(
     sql = (
         "SELECT id, date, amount, coalesce(merchant_name, counterpart_name, description), "
         "text_suspicious, account_id, "
-        f"(SELECT a.type FROM v_accounts a WHERE a.id = {view}.account_id) "
+        f"(SELECT a.type FROM v_accounts a WHERE a.id = {view}.account_id), currency "
         f"FROM {view} WHERE date > ? AND date <= ? AND kind NOT IN ({marks}) "
         f"AND amount != 0{extra} ORDER BY date, id"
     )
@@ -86,14 +86,14 @@ def _fetch_groups(
     finally:
         cur.close()
 
-    groups: dict[tuple[str, str], list[tuple]] = {}
+    groups: dict[tuple[str, str, str], list[tuple]] = {}
     # Normalizing strips the untrusted markers, so remember which groups had a
     # flagged row and wrap their key again below.
-    flagged: set[tuple[str, str]] = set()
-    for id, d, amount, name, suspicious, account_id, account_type in fetched:
+    flagged: set[tuple[str, str, str]] = set()
+    for id, d, amount, name, suspicious, account_id, account_type, currency in fetched:
         key = _normalize_key(name or "")
         if key:
-            group = (key, "in" if amount > 0 else "out")
+            group = (key, "in" if amount > 0 else "out", currency)
             groups.setdefault(group, []).append((id, d, amount, account_id, account_type))
             if suspicious:
                 flagged.add(group)
@@ -124,7 +124,7 @@ def find_recurring(
     groups, flagged = _fetch_groups(db, today, months)
 
     items = []
-    for (key, direction), rows in groups.items():
+    for (key, direction, currency), rows in groups.items():
         picked = sorted(_cluster(rows), key=lambda r: (r[1], r[0]))
         if len(picked) < max(min_occurrences, 1) or len(picked) < 2:
             continue
@@ -132,9 +132,10 @@ def find_recurring(
         typical, cadence, last = stats["typical"], stats["cadence"], stats["last"]
         items.append(
             {
-                "key": wrap_suspicious(key) if (key, direction) in flagged else key,
+                "key": wrap_suspicious(key) if (key, direction, currency) in flagged else key,
                 "direction": direction,
                 "typical_amount": jsonable(typical.quantize(_CENT)),
+                **({"currency": currency} if currency != "BRL" else {}),
                 "cadence_days": cadence,
                 "occurrences": len(picked),
                 "last_date": last.isoformat(),
@@ -168,9 +169,9 @@ def recurring_changes(
         raise ValueError("months must be >= 1")
     groups, flagged = _fetch_groups(db, today, months, scope)
     changes: list[dict] = []
-    for (key, direction), rows in groups.items():
+    for (key, direction, currency), rows in groups.items():
         rows = sorted(rows, key=lambda r: (r[1], r[0]))
-        shown = wrap_suspicious(key) if (key, direction) in flagged else key
+        shown = wrap_suspicious(key) if (key, direction, currency) in flagged else key
         base = {"key": shown, "direction": direction}
 
         # Duplicates only matter inside a recurring outflow series: the later of two equal

@@ -67,9 +67,11 @@ def classify(
     *,
     purposes: Mapping[str, Purpose] | None = None,
     overrides: Mapping[str, tuple[Kind, str]] | None = None,
+    links: Mapping[str, str] | None = None,
 ) -> list[Transaction]:
-    """Per-transaction rules, then manual overrides (transaction id -> (kind,
-    change id)), then own-transfer pairing. purposes maps account id to its purpose."""
+    """Per-transaction rules, then links (transaction id -> other side's id), then manual
+    overrides (transaction id -> (kind, change id)), then own-transfer pairing. purposes maps
+    account id to its purpose."""
     by_id = {a.id: a for a in accounts}
     tax_ids = {d for a in accounts if (d := _digits(a.owner_tax_id))}
     numbers = {a.number: a.alias for a in accounts if a.number is not None}
@@ -77,12 +79,21 @@ def classify(
     classified = [
         _classify_one(t, by_id, tax_ids, numbers, bills, investment) for t in transactions
     ]
+    linked: set[str] = set()
+    if links:
+        # A side the owner set to something other than a transfer breaks the link for both.
+        broken = {t for t, (kind, _) in (overrides or {}).items() if kind != "internal_transfer"}
+        linked = {t for t, other in links.items() if t not in broken and other not in broken}
+        classified = [
+            replace(t, kind="internal_transfer", kind_reason=f"linked:{links[t.id]}") if t.id in linked else t
+            for t in classified
+        ]
     if overrides:
         classified = [
             replace(t, kind=o[0], kind_reason=f"manual:{o[1]}") if (o := overrides.get(t.id)) else t
             for t in classified
         ]
-    return _pair_own_transfers(classified, by_id)
+    return _pair_own_transfers(classified, by_id, linked)
 
 
 def _is_transfer_category(category: str | None) -> bool:
@@ -124,12 +135,13 @@ def _pair_kind(out: Transaction, inn: Transaction, by_id: dict[str, Account]) ->
 
 
 def _pair_own_transfers(
-    transactions: list[Transaction], by_id: dict[str, Account]
+    transactions: list[Transaction], by_id: dict[str, Account], linked: set[str]
 ) -> list[Transaction]:
     """Pair an outflow of one own account with the same inflow in another, within
     _PAIR_WINDOW, closest dates first; each transaction pairs at most once. Only
     guessed sides are rewritten, with kind_reason paired_with:<other id>."""
-    own = [t for t in transactions if t.account_id in by_id]
+    # A linked transaction already has its other side.
+    own = [t for t in transactions if t.account_id in by_id and t.id not in linked]
     outs = [t for t in own if t.amount < 0]
     ins_by_key: dict[tuple, list[Transaction]] = {}
     for t in own:

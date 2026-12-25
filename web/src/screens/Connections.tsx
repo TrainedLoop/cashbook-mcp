@@ -14,9 +14,12 @@ interface Props {
   onConnect: () => void;
   onResume: () => void;
   onAddExisting: () => void;
+  onAddManual: () => void;
 }
 
-export default function Connections({ disconnecting, onDisconnect, onConnect, onResume, onAddExisting }: Props) {
+export default function Connections({
+  disconnecting, onDisconnect, onConnect, onResume, onAddExisting, onAddManual,
+}: Props) {
   const [rows, setRows] = useState<Connection[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unfinished, setUnfinished] = useState(pendingItems);
@@ -87,7 +90,7 @@ export default function Connections({ disconnecting, onDisconnect, onConnect, on
       <section className="card">
         <div className="head">
           <h1>Connections</h1>
-          <button type="button" onClick={() => reload()} disabled={!rows?.length}>Reload now</button>
+          <button type="button" onClick={() => reload()} disabled={!rows?.some((r) => r.source !== "manual")}>Reload now</button>
         </div>
         {error && <p role="alert" className="error">{error}</p>}
         {unfinished.length > 0 && (
@@ -139,7 +142,11 @@ export default function Connections({ disconnecting, onDisconnect, onConnect, on
                 <p role="alert" id={`err-role-${c.alias}`} className="error">{fieldErrors[`role:${c.alias}`]}</p>
               )}
               <dl className="facts">
-                <div><dt>Last sync</dt><dd>{formatTime(c.last_synced_at)}</dd></div>
+                {c.source === "manual" ? (
+                  <div><dt>Imported to</dt><dd>{c.imported_to ?? "Nothing yet"}</dd></div>
+                ) : (
+                  <div><dt>Last sync</dt><dd>{formatTime(c.last_synced_at)}</dd></div>
+                )}
                 <div>
                   <dt>History</dt>
                   <dd>
@@ -177,7 +184,9 @@ export default function Connections({ disconnecting, onDisconnect, onConnect, on
                 </ul>
               )}
               <div className="actions">
-                <button type="button" onClick={() => reload(c.alias)} disabled={c.syncing}>Reload now</button>
+                {c.source !== "manual" && (
+                  <button type="button" onClick={() => reload(c.alias)} disabled={c.syncing}>Reload now</button>
+                )}
                 <button type="button" className="danger-outline" onClick={() => onDisconnect(c.alias)}>Disconnect</button>
               </div>
             </li>
@@ -186,6 +195,7 @@ export default function Connections({ disconnecting, onDisconnect, onConnect, on
         <div className="actions">
           <button type="button" className="primary" onClick={onConnect}>Connect with MeuPluggy</button>
           <button type="button" onClick={onAddExisting}>Add existing item</button>
+          <button type="button" onClick={onAddManual}>Add manual account</button>
         </div>
       </section>
       {disconnecting && (

@@ -12,9 +12,11 @@ import asyncio
 import calendar
 import dataclasses
 import re
+import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -23,6 +25,8 @@ import duckdb
 from cashbook_mcp.analysis.filters import today_in
 from cashbook_mcp.classify import classify
 from cashbook_mcp.content import mask_number, prepare_text
+from cashbook_mcp.fx.links import Candidate, Rates, candidates, effective_rate
+from cashbook_mcp.fx.ptax import CURRENCIES
 from cashbook_mcp.models import (
     PURPOSES,
     ROLES,
@@ -41,6 +45,7 @@ from cashbook_mcp.store.db import Database
 MEUPLUGGY_CONNECTOR_ID = 200
 ALIAS_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _ERROR_CHARS = 500
+MAX_NAME_CHARS = 60
 
 # Date-based tables: removal applies only inside the fetched date range.
 _DATE_TABLES = {"transactions": "date", "investment_transactions": "date"}
@@ -58,6 +63,8 @@ _ALIAS_TABLES = (
     "classification_overrides",  # the classification_changes journal stays
     "category_overrides",
     "classification_change_items",
+    "imports",
+    "import_items",
 )
 # Columns that the merge never overwrites on conflict; classification owns them.
 _KEEP_ON_CONFLICT = {"id", "kind", "kind_reason"}
@@ -92,6 +99,7 @@ class DisconnectImpact:
     before_window: int
     oldest_date: date | None
     window_start: date
+    manual: bool = False
 
 
 class ValidationError(Exception):
@@ -186,6 +194,66 @@ def _dedup(models: list) -> list:
         by_id.pop(m.id, None)
         by_id[m.id] = m
     return list(by_id.values())
+
+
+def manual_item_id(alias: str) -> str:
+    """The item id of a manual connection; no Pluggy id has a colon."""
+    return f"manual:{alias}"
+
+
+def manual_account_id(alias: str) -> str:
+    return f"manual-{alias}"
+
+
+def active_links(cur: duckdb.DuckDBPyConnection) -> list[tuple[str, str, str]]:
+    """(link id, out id, in id) of the standing links whose two sides are live, oldest first; a
+    transaction is in one link at most (a removed row that returns may find itself in two)."""
+    rows = cur.execute(
+        "SELECT l.link_id, l.out_id, l.in_id FROM transfer_links l "
+        "JOIN v_transactions o ON o.id = l.out_id JOIN v_transactions i ON i.id = l.in_id "
+        "WHERE l.undone_at IS NULL ORDER BY l.created_at, l.link_id"
+    ).fetchall()
+    taken: set[str] = set()
+    result = []
+    for link_id, out_id, in_id in rows:
+        if out_id not in taken and in_id not in taken:
+            taken |= {out_id, in_id}
+            result.append((link_id, out_id, in_id))
+    return result
+
+
+def insert_link(
+    cur: duckdb.DuckDBPyConnection, out: Transaction, inn: Transaction, method: str, now: datetime
+) -> str:
+    link_id = secrets.token_urlsafe(9)
+    cur.execute(
+        "INSERT INTO transfer_links (link_id, out_id, in_id, out_alias, in_alias, method, "
+        "effective_rate, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [link_id, out.id, inn.id, out.alias, inn.alias, method,
+         effective_rate(out, inn).quantize(Decimal("0.000001")), now],
+    )  # fmt: skip
+    return link_id
+
+
+def load_rates(cur: duckdb.DuckDBPyConnection) -> Rates:
+    return Rates(cur.execute("SELECT currency, day, rate FROM fx_rates").fetchall())
+
+
+def link_candidates(
+    cur: duckdb.DuckDBPyConnection, transactions: list[Transaction], accounts: list[Account]
+) -> list[Candidate]:
+    """Possible conversions among classified transactions, without those whose link was undone."""
+    if all(t.currency == "BRL" for t in transactions):
+        return []
+    roles = dict(cur.execute("SELECT alias, role FROM connections").fetchall())
+    refused = set(
+        cur.execute("SELECT out_id, in_id FROM transfer_links WHERE undone_at IS NOT NULL").fetchall()
+    )
+    return candidates(transactions, accounts, roles, load_rates(cur), refused)
+
+
+def live_rows(cur: duckdb.DuckDBPyConnection, model: type, table: str) -> list:
+    return _from_rows(cur, model, f"SELECT {{cols}} FROM {table} WHERE removed_at IS NULL")
 
 
 def _from_rows(cur: duckdb.DuckDBPyConnection, model: type, sql: str) -> list:
@@ -285,7 +353,7 @@ class Syncer:
 
     async def load(self, alias: str) -> SyncResult:
         conn = self._connection(alias)
-        if conn is None:
+        if conn is None or conn.source == "manual":  # only imports fill a manual connection
             return SyncResult(alias, "discarded")
         seq = self._started[alias] = self._started.get(alias, 0) + 1
         started_at = self._now_utc()
@@ -442,10 +510,11 @@ class Syncer:
 
     @staticmethod
     def _reclassify(cur: duckdb.DuckDBPyConnection, now: datetime) -> None:
-        """Re-run classification; rows whose kind or kind_reason change get changed_at = now."""
-        txs = _from_rows(cur, Transaction, "SELECT {cols} FROM transactions WHERE removed_at IS NULL")
-        accounts = _from_rows(cur, Account, "SELECT {cols} FROM accounts WHERE removed_at IS NULL")
-        bills = _from_rows(cur, Bill, "SELECT {cols} FROM bills WHERE removed_at IS NULL")
+        """Re-run classification, linking clear currency conversions; rows whose kind or
+        kind_reason change get changed_at = now."""
+        txs = live_rows(cur, Transaction, "transactions")
+        accounts = live_rows(cur, Account, "accounts")
+        bills = live_rows(cur, Bill, "bills")
         purposes = dict(cur.execute("SELECT account_id, purpose FROM account_settings").fetchall())
         overrides = {
             tid: (kind, change_id)
@@ -454,7 +523,21 @@ class Syncer:
                 "JOIN transactions t ON t.id = o.transaction_id WHERE t.removed_at IS NULL"
             ).fetchall()
         }
-        classified = classify(txs, accounts, bills, purposes=purposes, overrides=overrides)
+        links = {a: b for _, out, inn in active_links(cur) for a, b in ((out, inn), (inn, out))}
+
+        def run() -> list[Transaction]:
+            return classify(txs, accounts, bills, purposes=purposes, overrides=overrides, links=links)
+
+        classified = run()
+        clear = [
+            c for c in link_candidates(cur, classified, accounts)
+            if c.clear and c.out.id not in links and c.inn.id not in links
+        ]  # fmt: skip
+        if clear:
+            for c in clear:
+                insert_link(cur, c.out, c.inn, "auto", now)
+                links |= {c.out.id: c.inn.id, c.inn.id: c.out.id}
+            classified = run()
         changed = [
             [new.kind, new.kind_reason, now, new.id]
             for old, new in zip(txs, classified, strict=True)
@@ -467,7 +550,7 @@ class Syncer:
             )
 
     async def load_all(self) -> list[SyncResult]:
-        aliases = [c.alias for c in self.connections()]
+        aliases = [c.alias for c in self.connections() if c.source != "manual"]
         results = await asyncio.gather(
             *(self.load(a) for a in aliases), return_exceptions=True
         )
@@ -485,6 +568,8 @@ class Syncer:
         """
         changed: list[str] = []
         for conn in self.connections():
+            if conn.source == "manual":
+                continue
             try:
                 item = await self._client.get_item(conn.item_id)
             except Exception as e:  # noqa: BLE001 - one connection never blocks the others
@@ -550,7 +635,7 @@ class Syncer:
             cur.close()
         same_name = None
         for conn in self.connections():
-            if conn.item_id == item_id:
+            if conn.item_id == item_id or conn.source == "manual":
                 continue
             stored, stored_complete = _account_keys([r[1:] for r in rows if r[0] == conn.alias])
             if keys & stored:
@@ -607,6 +692,35 @@ class Syncer:
             raise LookupError(f"connection {alias!r} was removed during its first load")
         return conn
 
+    def add_manual(self, alias: str, name: str, currency: str, role: Role) -> Connection:
+        """Create an account no provider feeds; only imports write its transactions."""
+        if not isinstance(alias, str) or not ALIAS_RE.fullmatch(alias):
+            raise ValidationError("alias_invalid")
+        if role not in ROLES:
+            raise ValidationError("role_invalid")
+        if currency != "BRL" and currency not in CURRENCIES:
+            raise ValidationError("currency_invalid")
+        name = (prepare_text(name) or "") if isinstance(name, str) else ""
+        if not name or len(name) > MAX_NAME_CHARS:
+            raise ValidationError("name_invalid")
+        item_id, now = manual_item_id(alias), self._now_utc()
+        with self._db.write() as cur:
+            self._check_free(alias, item_id, cur)
+            cur.execute(
+                "INSERT INTO connections (alias, item_id, connector_name, created_at, status, role, source) "
+                "VALUES (?, ?, ?, ?, 'UPDATED', ?, 'manual')",
+                [alias, item_id, name, now, role],
+            )
+            account = Account(
+                manual_account_id(alias), alias, item_id, "BANK", "MANUAL", name, None, None,
+                Decimal("0.00"), currency, None, None,
+            )  # fmt: skip
+            self._upsert(cur, "accounts", [account], now)
+        conn = self._connection(alias)
+        if conn is None:
+            raise LookupError(f"connection {alias!r} was removed")
+        return conn
+
     def _check_free(
         self, alias: str, item_id: str, cur: duckdb.DuckDBPyConnection | None = None
     ) -> None:
@@ -656,6 +770,7 @@ class Syncer:
             with self._db.write() as cur:
                 for table in _ALIAS_TABLES:
                     cur.execute(f"DELETE FROM {table} WHERE alias = ?", [alias])
+                cur.execute("DELETE FROM transfer_links WHERE out_alias = ? OR in_alias = ?", [alias, alias])
                 cur.execute("DELETE FROM connections WHERE alias = ?", [alias])
                 # Rows of other connections may point at deleted ones (paired_with, matched bills).
                 self._reclassify(cur, self._now_utc())
@@ -671,7 +786,9 @@ class Syncer:
             ).fetchone()
         finally:
             cur.close()
-        return DisconnectImpact(alias, total, before, oldest, start)
+        conn = self._connection(alias)
+        manual = conn is not None and conn.source == "manual"
+        return DisconnectImpact(alias, total, before, oldest, start, manual)
 
     def connections(self) -> list[Connection]:
         names = [f.name for f in dataclasses.fields(Connection)]

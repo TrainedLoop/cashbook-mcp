@@ -11,6 +11,7 @@ from decimal import Decimal
 
 from cashbook_mcp.classify import _is_transfer_category
 from cashbook_mcp.store.db import Database
+from cashbook_mcp.store.links import suggestion_row, suggestions
 
 from .filters import jsonable
 from .metrics import Scope, scope_clause
@@ -21,7 +22,7 @@ MAX_LIMIT = 100  # groups per call
 _NAMES = (
     "id", "date", "amount", "alias", "pluggy_category", "kind", "kind_reason", "counterpart_name",
     "counterpart_tax_id", "counterpart_account_number", "pluggy_category_original", "kind_overridden",
-    "category_overridden",
+    "category_overridden", "currency", "amount_brl",
 )  # fmt: skip
 _COLUMNS = ", ".join(
     "EXISTS (SELECT 1 FROM classification_overrides o WHERE o.transaction_id = v_flows.id)"
@@ -47,7 +48,7 @@ def _reason(row: dict, min_amount: Decimal) -> str | None:
         return None
     if kind in ("income", "purchase") and why == "sign" and _is_transfer_like(category):
         return "unpaired_transfer"
-    if kind == "income" and why == "sign" and row["amount"] >= min_amount:
+    if kind == "income" and why == "sign" and row["amount_brl"] >= min_amount:
         return "large_unidentified_inflow"
     if kind == "refund" and not (category or "").strip():
         return "uncategorized_card_credit"
@@ -104,7 +105,7 @@ def review_classification(
     min_amount: Decimal,
 ) -> dict:
     where, params = scope_clause(scope)
-    conds = ["currency = 'BRL'"]
+    conds = ["amount_brl IS NOT NULL"]
     if where:
         conds.append(where)
     if date_from:
@@ -161,14 +162,42 @@ def review_classification(
                 {
                     "id": m["id"], "date": jsonable(m["date"]), "amount": jsonable(m["amount"]),
                     "alias": m["alias"], "category": m["pluggy_category"],
+                    **({"currency": m["currency"]} if m["currency"] != "BRL" else {}),
                 }
                 for m in members
             ],
-            "total": sum((m["amount"] for m in members), Decimal(0)),  # stringified after ordering
+            "total": sum((m["amount_brl"] for m in members), Decimal(0)),  # stringified after ordering
             "hint": hint or None,
         })  # fmt: skip
     groups.sort(key=lambda g: (-abs(g["total"]), g["transactions"][0]["id"]))
     groups = groups[: min(MAX_LIMIT, max(1, int(limit)))]
     for g in groups:
         g["total"] = jsonable(g["total"])
-    return {"scope": scope, "groups": groups}
+    result = {"scope": scope, "groups": groups}
+    if pairs := _possible_conversions(db, scope, date_from, date_to):
+        result["possible_conversions"] = pairs[: min(MAX_LIMIT, max(1, int(limit)))]
+    return result
+
+
+def _possible_conversions(
+    db: Database, scope: Scope, date_from: date | None, date_to: date | None
+) -> list[dict]:
+    """Pairs not clear enough to link, with either side in the scope and sent in the period."""
+    found = [
+        c for c in suggestions(db)
+        if (date_from is None or c.out.date >= date_from) and (date_to is None or c.out.date <= date_to)
+    ]  # fmt: skip
+    if not found:
+        return []
+    clause, params = scope_clause(scope)
+    cur = db.read()
+    try:
+        aliases = {
+            r[0]
+            for r in cur.execute(
+                "SELECT alias FROM connections" + (f" WHERE {clause}" if clause else ""), params
+            ).fetchall()
+        }
+    finally:
+        cur.close()
+    return [suggestion_row(c) for c in found if {c.out.alias, c.inn.alias} & aliases]

@@ -77,10 +77,15 @@ def _clean(value: Any) -> tuple[Any, int]:
 
 def present(payload: dict, connections: list[Connection], now: datetime) -> dict:
     """The payload as strict JSON plus `data_as_of`, `connection_problems` and, when any value carries
-    the suspicion marker, `suspicious_values` and `note`. Nothing in the payload is wrapped or rewritten.
+    the suspicion marker, `suspicious_values` and `note`. A manual connection's `data_as_of` is the last
+    day imported. Nothing in the payload is wrapped or rewritten.
     `now` is the response time, kept for call symmetry with the tools."""
     out, suspicious = _clean(payload)
-    out["data_as_of"] = {c.alias: iso_utc(c.last_synced_at) for c in connections}
+    out["data_as_of"] = {
+        c.alias: (c.imported_to.isoformat() if c.imported_to else None)
+        if c.source == "manual" else iso_utc(c.last_synced_at)
+        for c in connections
+    }
     problems = []
     for c in connections:
         found = problem_of(c)

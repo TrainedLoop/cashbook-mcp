@@ -97,3 +97,16 @@ def test_last_and_next_full_refresh():
 
     asyncio.run(go())
     assert s.last_full_refresh == at(4, 30)
+
+
+async def test_rates_are_refreshed_after_the_banks_and_never_stop_the_loop():
+    syncer = FakeSyncer()
+
+    async def refresh():
+        syncer.calls.append("rates")
+        raise RuntimeError("boom")
+
+    scheduler = Scheduler(syncer, refresh_at=SIX, tz=TZ, now=lambda: at(5), refresh_rates=refresh)
+    await scheduler._full()
+    await scheduler._check()
+    assert syncer.calls == ["load_all", "rates", "check_updates", "rates"]

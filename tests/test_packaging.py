@@ -110,7 +110,7 @@ def test_quick_start_uses_the_published_image():
     # The image is published to ghcr.io, so the docs no longer tell people to build it first.
     text = (ROOT / "README.md").read_text()
     quick = text[text.index("## Quick start") : text.index("## Development")]
-    assert "ghcr.io/trainedloop/cashbook-mcp:0.2" in quick
+    assert "ghcr.io/trainedloop/cashbook-mcp:0.3" in quick
     for doc in ("README.md", "docs/tutorial.md"):
         assert "first release" not in (ROOT / doc).read_text(), doc
 

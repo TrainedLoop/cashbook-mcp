@@ -36,6 +36,8 @@ ROLES: tuple[str, ...] = ("personal", "business")
 Purpose = Literal["regular", "investment"]
 PURPOSES: tuple[str, ...] = ("regular", "investment")
 
+Source = Literal["pluggy", "manual"]
+
 
 @dataclass(frozen=True, slots=True)
 class Connection:
@@ -53,6 +55,8 @@ class Connection:
     last_sync_error: str | None
     role: Role = "personal"
     next_auto_sync_at: datetime | None = None
+    source: Source = "pluggy"
+    imported_to: date | None = None  # manual connections: last day covered by an import
 
 
 @dataclass(frozen=True, slots=True)

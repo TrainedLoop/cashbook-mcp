@@ -3,6 +3,7 @@ and a TestClient wrapper with sign-in helpers. Fixtures live in conftest.py."""
 
 from __future__ import annotations
 
+import dataclasses
 import threading
 import time as time_module
 from dataclasses import dataclass, field
@@ -70,6 +71,7 @@ class FakeSyncer:
     def __init__(self) -> None:
         self.aliases: dict[str, str] = {"main": "item-1", "second": "item-2"}
         self.errors: dict[str, Exception] = {}
+        self.manual: set[str] = set()
         self.calls: list[tuple] = []
         self.roles: dict[str, str | None] = {}
         self.release = threading.Event()
@@ -87,7 +89,14 @@ class FakeSyncer:
 
     def connections(self) -> list[Connection]:
         self._maybe_fail("connections")
-        return [_connection(a, i) for a, i in sorted(self.aliases.items())]
+        return [
+            dataclasses.replace(_connection(a, i), source="manual" if a in self.manual else "pluggy")
+            for a, i in sorted(self.aliases.items())
+        ]
+
+    def add_manual(self, alias: str, name: str, currency: str, role: str) -> None:
+        self.calls.append(("add_manual", alias, name, currency, role))
+        self._maybe_fail("add_manual")
 
     async def preview(self, item_id: str) -> ItemPreview:
         self.calls.append(("preview", item_id))

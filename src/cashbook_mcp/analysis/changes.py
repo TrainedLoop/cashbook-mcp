@@ -24,6 +24,8 @@ _REMOVED_EXPR = {
     "category_overridden": "(co.category IS NOT NULL)",
     "role": "c.role",
     "flow": "NULL",
+    "amount_brl": "NULL",
+    "fx_rate": "NULL",
 }
 
 

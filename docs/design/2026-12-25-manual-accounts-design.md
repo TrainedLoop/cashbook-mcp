@@ -12,7 +12,7 @@ The store already keeps a currency per row, and every total leaves out rows that
 
 ### Goals
 
-- Accounts the owner creates, in any currency, filled by the agent from any source.
+- Accounts the owner creates, in BRL or any currency PTAX publishes a rate for, filled by the agent from any source.
 - Totals in BRL that say how much of them came from each currency.
 - A conversion between two own accounts is neither income nor spending.
 
@@ -48,14 +48,14 @@ Two steps, so what is stored is exactly what the owner saw:
 1. `preview_import(alias, period_from, period_to, opening_balance, closing_balance, rows)`, where each row has `date`, `amount` (signed), `description` and optionally `external_id`, `counterpart_name` and `category`. Nothing is stored in the ledger. It returns a `preview_id`, the new rows, the ones already stored, and any problem found.
 2. `commit_import(preview_id)`, after the owner agrees. A preview expires after 30 minutes and works once.
 
-`undo_import(import_id)` marks the rows of a batch as removed, so `list_changes` reports them. `list_imports` lists the batches.
+`undo_import(import_id)` marks the rows of a batch as removed, except those another standing import also covers, so `list_changes` reports them. `list_imports` lists the batches.
 
 ### Checks
 
 - **Arithmetic:** opening balance plus all rows must equal the closing balance, to the cent. Otherwise the import is refused, with the difference. This is what catches a misread amount or a skipped line.
 - **Continuity:** the opening balance must match the stored balance on that day, when there is one. A mismatch is a warning: a period may be missing.
 - **No balances available:** accepted, but the batch is marked `unverified` and the tools say so.
-- **Limits:** 500 rows per import, dates inside the period and not in the future, amounts with at most two decimals, one currency (the account's).
+- **Limits:** 500 rows per import, 5,000 per day, dates inside the period and not in the future, amounts with at most two decimals, one currency (the account's).
 
 ### Duplicates
 
@@ -63,13 +63,13 @@ Statements overlap. A row with an `external_id` matches on it. The others match 
 
 ## Links and BRL totals
 
-- A link joins the two sides of a conversion, found by the server or set with `link_transfer(out_id, in_id)`. Both become `internal_transfer` with the reason `linked:<other id>`. The link stores the effective rate and can be undone. The sides must be an outflow and an inflow, in different own accounts, at most 10 days apart.
-- **Clear pairs are linked automatically**, as transfers of equal amounts already are. All of these must hold: the two accounts have the same role, the inflow comes 0 to 5 days after the outflow, the implied rate is within 3% of the official one, neither side has a manual kind, and neither side fits any other candidate.
+- A link joins the two sides of a conversion, found by the server or set with `link_transfer(out_id, in_id)` and undone with `undo_transfer_link(link_id)`. Both become `internal_transfer` with the reason `linked:<other id>`. The link stores the effective rate and can be undone. The sides must be an outflow and an inflow, in different own bank accounts, at most 10 days apart and 10% from the official rate, so a wrong id is refused.
+- **Clear pairs are linked automatically**, as transfers of equal amounts already are. All of these must hold: the two accounts have the same role, the inflow comes 0 to 5 days after the outflow, the implied rate is within 3% of the official one, neither side has a manual kind, neither side names another person (a CPF that is not the owner's), and neither side fits any other pair within the same 5 days and 5%.
 - Anything less clear (several candidates, a rate up to 5% off, up to 10 days apart, different roles) goes to the review queue as a **suggestion**, and the owner decides.
 - An automatic link shows its reason and can be undone. An undone pair is not linked again.
 - `fx_rates` stores the daily PTAX sell rate from the Banco Central's public API. A day without a rate uses the last one before it. Requests carry only the currency and the dates.
 - `v_flows` gets `amount_brl` and the rate used. Foreign rows get their real flow (income, spending and so on). A row without a rate stays `foreign` and is counted in `excluded_foreign`, as today.
-- Balances use the latest rate; income and spending use the rate of their day. The difference between that and a link's effective rate is reported apart as `fx_result`, never as income.
+- Balances use the latest rate; income and spending use the rate of their day. What a conversion gained or lost against the official rate of its day is reported apart as `fx_result`, never as income.
 
 Totals stay in BRL and gain a breakdown when there is more than one currency:
 

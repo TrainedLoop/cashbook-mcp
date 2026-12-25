@@ -52,6 +52,13 @@ def prepare_text(s: str | None) -> str | None:
     return s
 
 
+def mask_number(number: str | None) -> str | None:
+    """An account number as **** plus its last four characters, without spaces and punctuation;
+    None when nothing is left."""
+    kept = re.sub(r"\W", "", number or "")
+    return f"****{kept[-4:]}" if kept else None
+
+
 # Names of common AI assistants, so an injection written for any of them is flagged.
 _ASSISTANT_NAMES = r"claude|chatgpt|gpt|gemini|copilot|grok|llama|mistral|deepseek"
 _OVERRIDE = re.compile(

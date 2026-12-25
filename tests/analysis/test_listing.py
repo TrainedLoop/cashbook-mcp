@@ -49,6 +49,13 @@ def test_list_connections_shows_only_the_last_four_characters(db):
     assert {a["id"]: a["number"] for a in out["main"]["accounts"]}["acc-main"] is None
 
 
+def test_list_connections_keeps_the_order_of_accounts_with_the_same_name(db):
+    with db.write() as cur:
+        cur.execute("UPDATE accounts SET name = 'Conta' WHERE alias = 'main'")
+    out = {c["alias"]: c for c in list_connections(db)}
+    assert [a["id"] for a in out["main"]["accounts"]] == ["acc-main", "card-main"]
+
+
 def test_list_connections_has_accounts_history_and_hints(db):
     out = {c["alias"]: c for c in list_connections(db)}
     main = out["main"]

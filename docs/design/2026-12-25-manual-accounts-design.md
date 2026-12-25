@@ -63,8 +63,10 @@ Statements overlap. A row with an `external_id` matches on it. The others match 
 
 ## Links and BRL totals
 
-- `link_transfer(out_id, in_id)` joins the two sides of a conversion. Both become `internal_transfer` with the reason `linked:<other id>`. The link stores the effective rate and can be undone. The sides must be an outflow and an inflow, in different own accounts, at most 10 days apart.
-- The server **suggests** pairs in the review queue when the implied rate is within 5% of the official one. It never links on its own.
+- A link joins the two sides of a conversion, found by the server or set with `link_transfer(out_id, in_id)`. Both become `internal_transfer` with the reason `linked:<other id>`. The link stores the effective rate and can be undone. The sides must be an outflow and an inflow, in different own accounts, at most 10 days apart.
+- **Clear pairs are linked automatically**, as transfers of equal amounts already are. All of these must hold: the two accounts have the same role, the inflow comes 0 to 5 days after the outflow, the implied rate is within 3% of the official one, neither side has a manual kind, and neither side fits any other candidate.
+- Anything less clear (several candidates, a rate up to 5% off, up to 10 days apart, different roles) goes to the review queue as a **suggestion**, and the owner decides.
+- An automatic link shows its reason and can be undone. An undone pair is not linked again.
 - `fx_rates` stores the daily PTAX sell rate from the Banco Central's public API. A day without a rate uses the last one before it. Requests carry only the currency and the dates.
 - `v_flows` gets `amount_brl` and the rate used. Foreign rows get their real flow (income, spending and so on). A row without a rate stays `foreign` and is counted in `excluded_foreign`, as today.
 - Balances use the latest rate; income and spending use the rate of their day. The difference between that and a link's effective rate is reported apart as `fx_result`, never as income.

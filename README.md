@@ -10,7 +10,7 @@ An MCP server, read-only toward your banks, that syncs your bank accounts, cards
 - Keeps the history it has seen in one DuckDB file encrypted with a key that never sits next to the data. Pluggy only provides a limited window; yours keeps growing.
 - Classifies transactions (spending, income, internal transfers, card bill payments) so totals are not double counted, with personal, business and consolidated scopes for owners who run a company.
 - Tracks net worth from daily balance snapshots, forecasts cash for the next 30 to 90 days and reports changes in recurring charges.
-- Lets the assistant fix a classification after asking you: journaled, capped and reversible.
+- Lets the assistant fix a classification after asking you: journaled, capped and reversible (undo puts back the label the transaction had before the batch).
 - Offers an owner page at `/admin` to connect banks with MeuPluggy, set each connection's role and each account's purpose, reload and disconnect.
 - One owner per instance: only Google logins in `ALLOWED_EMAILS` get a token or an admin session.
 

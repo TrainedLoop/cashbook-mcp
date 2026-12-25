@@ -7,10 +7,20 @@ from typing import Literal
 
 from cashbook_mcp.store.db import Database
 
-from .filters import BASE_CURRENCY, TxFilters, jsonable, where_clause
-from .metrics import Scope, count_foreign, metric_exprs, metric_flows, scope_clause
+from .filters import TxFilters, jsonable, where_clause
+from .metrics import (
+    Scope,
+    by_currency,
+    count_foreign,
+    fx_result,
+    latest_rates,
+    metric_exprs,
+    metric_flows,
+    scope_clause,
+    split_currencies,
+)
 
-GroupBy = Literal["category", "merchant", "month", "week", "account", "kind"]
+GroupBy = Literal["category", "merchant", "month", "week", "account", "kind", "currency"]
 
 # Fixed expressions chosen from this whitelist; never built from caller input.
 _GROUP_EXPR: dict[str, str] = {
@@ -20,6 +30,7 @@ _GROUP_EXPR: dict[str, str] = {
     "week": "strftime(date, '%G-W%V')",
     "account": "account_id",
     "kind": "kind",
+    "currency": "currency",
 }
 _PERIOD_EXPR = {"month": _GROUP_EXPR["month"], "week": _GROUP_EXPR["week"]}
 _ZERO = Decimal("0.00")
@@ -46,18 +57,18 @@ def _signed(f: TxFilters) -> bool:
 def _aggregate(
     db: Database, f: TxFilters, dims: list[str], scope: Scope
 ) -> tuple[dict[tuple, dict], int]:
-    """Groups for f, and how many matching rows were skipped as foreign currency."""
+    """Groups for f in BRL, and how many matching foreign rows were skipped for lack of a rate."""
     exprs = ", ".join(_GROUP_EXPR[d] for d in dims)
     signed = _signed(f)
     raw = bool(f.kinds)
     income = f.direction == "in" and not raw
     scoped = replace(f, scope=scope)
     if raw:
-        # Rows of the kinds asked for, as stored: signed or by magnitude.
+        # Rows of the kinds asked for: signed or by magnitude.
         where, wparams = where_clause(scoped)
-        total = "sum(amount)" if signed else "abs(sum(amount))"
-        extra = _and(where, "currency = ?")
-        params = [*wparams, BASE_CURRENCY]
+        total = "sum(amount_brl)" if signed else "abs(sum(amount_brl))"
+        extra = _and(where, "amount_brl IS NOT NULL")
+        params = wparams
     else:
         # Spending (net of refunds) or income, as v_flows defines them. Internal
         # movements are excluded by their flow, not by kind, so groups add up to
@@ -72,8 +83,8 @@ def _aggregate(
         extra = _and(where, f"flow IN {flows}")
         params = wparams
     split = (
-        ", coalesce(sum(CASE WHEN amount > 0 THEN amount END), 0), "
-        "coalesce(abs(sum(CASE WHEN amount < 0 THEN amount END)), 0)"
+        ", coalesce(sum(CASE WHEN amount > 0 THEN amount_brl END), 0), "
+        "coalesce(abs(sum(CASE WHEN amount < 0 THEN amount_brl END)), 0)"
         if signed
         else ""
     )
@@ -86,8 +97,7 @@ def _aggregate(
         fetched = cur.execute(sql, params).fetchall()
         if raw:
             foreign = cur.execute(
-                f"SELECT count(*) FROM v_flows {_and(where, 'currency != ?')}",
-                [*wparams, BASE_CURRENCY],
+                f"SELECT count(*) FROM v_flows {_and(where, 'amount_brl IS NULL')}", wparams
             ).fetchone()[0]
         else:
             foreign = count_foreign(cur, where, wparams, side="in" if income else "out")
@@ -247,6 +257,11 @@ def cash_flow(
     try:
         fetched = cur.execute(sql, [*params, *flows]).fetchall()
         foreign = count_foreign(cur, where, params)
+        keys = (_PERIOD_EXPR[granularity], *(("account_id",) if by_account else ()))
+        splits = by_currency(cur, where, params, scope, keys)
+        total_split = by_currency(cur, where, params, scope).get((), {})
+        rates = latest_rates(cur, split_currencies(total_split))
+        gained = fx_result(cur, date_from, date_to, scope)
     finally:
         cur.close()
     names = list(exprs)
@@ -260,6 +275,7 @@ def cash_flow(
         if by_account:
             item["account_id"] = row[1]
         item.update(_report(values))
+        item.update(splits.get(tuple(row[: len(keys)]), {}))
         periods.append(item)
     result = {
         "date_from": date_from.isoformat(),
@@ -267,8 +283,12 @@ def cash_flow(
         "granularity": granularity,
         "scope": scope,
         "periods": periods,
-        "totals": _report(sums),
+        "totals": _report(sums) | total_split,
     }
+    if gained is not None:
+        result["fx_result"] = jsonable(gained)
+    if rates:
+        result["fx_rates"] = rates
     if foreign:
         result["excluded_foreign"] = foreign
     return result

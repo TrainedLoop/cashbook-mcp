@@ -8,7 +8,8 @@ from cashbook_mcp.store.db import Database
 
 from .filters import jsonable
 from .forecast import cash_forecast
-from .metrics import totals
+from .listing import MANUAL_COLS, value_accounts
+from .metrics import latest_rates, totals
 from .networth import net_worth
 from .summarize import cash_flow, list_categories
 
@@ -55,6 +56,7 @@ def _net_worth_block(db: Database, today: date) -> dict:
         "current": now["net"] if now else None,
         "change_this_month": jsonable(change) if used else None,
         "change_components": used,
+        **({"by_currency": now["by_currency"]} if now and "by_currency" in now else {}),
     }
 
 
@@ -63,7 +65,7 @@ def finance_overview(db: Database, today: date, days_ahead: int = 10) -> dict:
     try:
         accounts = _dicts(
             cur,
-            f"SELECT id, alias, {_ROLE}, name, subtype, balance, currency FROM v_accounts a "
+            f"SELECT id, alias, {_ROLE}, name, subtype, balance, currency, {MANUAL_COLS} FROM v_accounts a "
             "WHERE type = 'BANK' ORDER BY alias, name",
         )
         cards = _dicts(
@@ -79,7 +81,7 @@ def finance_overview(db: Database, today: date, days_ahead: int = 10) -> dict:
             [today, today + timedelta(days=days_ahead)],
         )
         freshness = cur.execute(
-            "SELECT min(last_updated_at), min(next_auto_sync_at) FROM connections"
+            "SELECT min(last_updated_at), min(next_auto_sync_at) FROM connections WHERE source <> 'manual'"
         ).fetchone()
         has_business = cur.execute("SELECT count(*) FROM connections WHERE role = 'business'").fetchone()[0] > 0
         problems = _dicts(
@@ -88,8 +90,10 @@ def finance_overview(db: Database, today: date, days_ahead: int = 10) -> dict:
             "WHERE status IS DISTINCT FROM 'UPDATED' OR last_sync_error IS NOT NULL "
             "ORDER BY alias",
         )
+        rates = latest_rates(cur, {a["currency"] for a in accounts + cards} - {"BRL"})
     finally:
         cur.close()
+    value_accounts(accounts, rates)
     month_start = today.replace(day=1)
     flow = cash_flow(db, month_start, today)
     month_to_date = {
@@ -97,6 +101,8 @@ def finance_overview(db: Database, today: date, days_ahead: int = 10) -> dict:
     }
     if "excluded_foreign" in flow:
         month_to_date["excluded_foreign"] = flow["excluded_foreign"]
+    if "fx_result" in flow:
+        month_to_date["fx_result"] = flow["fx_result"]
     overview = {
         "accounts": accounts,
         "cards": cards,
@@ -122,4 +128,10 @@ def finance_overview(db: Database, today: date, days_ahead: int = 10) -> dict:
         overview["business"] = {
             k: jsonable(business[k]) for k in keys if k not in ("one_off_out", "one_off_in") or business[k]
         }
+        extra = ("income_by_currency", "spending_by_currency", "fx_result")
+        overview["business"] |= {k: jsonable(business[k]) for k in extra if k in business}
+        if business["excluded_foreign"]:
+            overview["business"]["excluded_foreign"] = business["excluded_foreign"]
+    if rates:
+        overview["fx_rates"] = rates
     return overview

@@ -86,7 +86,10 @@ def _status(secrets_dir: Path, db_path: Path) -> int:
         for c in conns:
             code = f", error code {c['error_code']}" if c["error_code"] else ""
             print(f"- {c['alias']} ({c['bank']}): status {c['status'] or 'unknown'}{code}")
-            print(f"    last successful sync: {c['last_synced_at'] or 'never'}")
+            if c["source"] == "manual":
+                print(f"    manual account, imported to: {c['imported_to'] or 'nothing yet'}")
+            else:
+                print(f"    last successful sync: {c['last_synced_at'] or 'never'}")
             finished, outcome = runs.get(c["alias"], (None, None))
             if finished is not None:
                 print(f"    last sync run: {finished.isoformat()} ({outcome})")

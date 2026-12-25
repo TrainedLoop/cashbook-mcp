@@ -19,6 +19,8 @@ COLUMNS = (
     "date",
     "amount",
     "currency",
+    "amount_brl",
+    "fx_rate",
     "original_amount",
     "original_currency",
     "description",
@@ -59,6 +61,8 @@ def compact_row(row: dict) -> dict:
             out[key] = row[src]
     if row["currency"] != "BRL":
         out["currency"] = row["currency"]
+        if row["amount_brl"] is not None:
+            out["amount_brl"] = row["amount_brl"]
     if row["payment_method"] not in (None, "OTHER"):
         out["payment_method"] = row["payment_method"]
     if row["text_suspicious"]:

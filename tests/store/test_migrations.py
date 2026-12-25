@@ -284,3 +284,32 @@ def test_v6_backfills_changed_at_and_keeps_overrides(tmp_path):
         assert cur.execute("SELECT next_auto_sync_at FROM connections").fetchone() == (None,)
     finally:
         db.close()
+
+
+def test_v8_keeps_connections_and_transactions(tmp_path):
+    path = tmp_path / "c.duckdb"
+    db = Database.open(path, KEY, migrations_dir=copy_migrations(tmp_path / "v7", 7))
+    with db.write() as cur:
+        cur.execute(
+            "INSERT INTO connections (alias, item_id, connector_name, created_at, role) "
+            "VALUES ('main', 'item-1', 'Bank', now(), 'business')"
+        )
+        for tid, amount, currency in (("t1", 50, "BRL"), ("t2", 10, "USD")):
+            cur.execute(
+                "INSERT INTO transactions (id, alias, account_id, date, amount, currency, description, "
+                "kind, kind_reason, first_seen_at, last_seen_at, changed_at) VALUES (?, 'main', 'a1', "
+                "'2026-01-02', ?, ?, 'x', 'income', 'sign', now(), now(), now())",
+                [tid, amount, currency],
+            )
+        before = cur.execute("SELECT id, flow, income_amount, spend_amount FROM v_flows ORDER BY id").fetchall()
+    db.close()
+
+    db = Database.open(path, KEY)
+    try:
+        cur = db.read()
+        assert cur.execute("SELECT source, imported_to FROM connections").fetchall() == [("pluggy", None)]
+        # Nothing changes until there are rates.
+        after = cur.execute("SELECT id, flow, income_amount, spend_amount FROM v_flows ORDER BY id").fetchall()
+        assert after == before and [r[1] for r in after] == ["income", "foreign"]
+    finally:
+        db.close()

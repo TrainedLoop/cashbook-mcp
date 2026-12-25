@@ -41,7 +41,7 @@ cp .env.example .env     # set PUBLIC_URL and ALLOWED_EMAILS (your Google login)
 # pluggy.json and google-oauth.json must already be in secrets/ (steps 1 and 3)
 sudo chown -R 10001:10001 data secrets && sudo chmod 600 secrets/*
 docker run --rm -v "$PWD/data:/data" -v "$PWD/secrets:/secrets" \
-  ghcr.io/trainedloop/cashbook-mcp:0.2 cashbook-admin init
+  ghcr.io/trainedloop/cashbook-mcp:0.3 cashbook-admin init
 ```
 
 `pluggy.json` and `google-oauth.json` must already be in `secrets/`. `init` generates `secrets/db.key` and `secrets/session.key` when missing, checks the Pluggy credentials with `POST /auth`, and creates or migrates the database. It needs `secrets/` writable (the compose file mounts it read-only for the server), so run it as above, or on a checkout with `uv run cashbook-admin init --secrets ./secrets --db ./data/cashbook.duckdb`. The container user is uid 10001, which is why `data` and `secrets` are chowned to it before `init` runs.
@@ -69,7 +69,13 @@ Disconnecting an alias deletes it and all its stored rows, needs a recent Google
 
 Broker cash accounts often receive stock purchases as shopping and unexplained credits as income. In `/admin`, set the **purpose** of such a bank account to `investment`: unidentified movements there then count as investment, not spending or income, while transfers to and from your other accounts are still paired as internal transfers.
 
-## 8. Add the claude.ai custom connector
+## 8. Add accounts Pluggy does not reach
+
+For an account abroad, or any other Pluggy does not cover, choose **Add manual account** in `/admin` and give it an alias, a name, a currency and a role. Nothing is synced. When you have a statement, hand it to Claude in the format the bank gives you and ask it to import it into that account: it shows what it read, you agree, and it stores the rows. Statements may overlap; rows already stored are skipped. Use statements that show the opening and closing balances when you can, because the server then checks that the rows add up to the cent.
+
+Totals stay in BRL, with the share of each currency. When you convert money between your own accounts, both sides are linked and count as a transfer; if the server is not sure, `review_classification` asks.
+
+## 9. Add the claude.ai custom connector
 
 In claude.ai go to **Settings, Connectors, Add custom connector** and enter `<PUBLIC_URL>/mcp`. Log in with the Google account in `ALLOWED_EMAILS`. Then ask, for example, "How was my spending this month?" Claude starts with `finance_overview`.
 
@@ -88,7 +94,7 @@ Tools that report money take `scope`: `personal` (default), `business` or `conso
 
 ## What the tools can and cannot do
 
-- Everything is read-only toward Pluggy. Locally there is one write path: the assistant can change the kind or the category of specific transactions (`reclassify_transactions`) after asking you. Each change is journaled with a note, capped per day (`MAX_RECLASSIFY_PER_DAY`) and reversible with `undo_reclassification`; `list_reclassifications` shows the history. The kind `one_off` is for real money out that is not a monthly living expense (an asset purchase, a large one-off cost): it is reported apart from spending and income.
+- Everything is read-only toward Pluggy. Locally the assistant can, after asking you, fill manual accounts (`commit_import`, reversible with `undo_import`), link the two sides of a conversion (`link_transfer`) and change the kind or the category of specific transactions (`reclassify_transactions`). Each reclassification is journaled with a note, capped per day (`MAX_RECLASSIFY_PER_DAY`) and reversible with `undo_reclassification`; `list_reclassifications` shows the history. The kind `one_off` is for real money out that is not a monthly living expense (an asset purchase, a large one-off cost): it is reported apart from spending and income.
 - `query_sql` runs a single `SELECT` or `WITH` statement with a 10 s timeout and a 1,000-row cap. Anything else is refused.
 - Text from transactions is written by third parties and is flagged and capped; the assistant is told to treat it as data.
 

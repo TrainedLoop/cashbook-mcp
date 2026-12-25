@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 from cashbook_mcp.content import prepare_text, suspicion_reasons, wrap_suspicious
 from cashbook_mcp.models import KINDS
 from cashbook_mcp.store.db import Database
+from cashbook_mcp.store.rejected import Rejected
 from cashbook_mcp.store.sync import Syncer
 
 MAX_IDS_PER_CALL = 200
@@ -29,13 +30,8 @@ MAX_LIST_LIMIT = 100
 EXTRA_CATEGORIES = ("Rent", "Housing", "Utilities", "Education", "Childcare")
 
 
-class ReclassifyError(Exception):
-    """A rejected call; `code` is machine-readable and `details` carries the facts the agent needs."""
-
-    def __init__(self, code: str, message: str, **details) -> None:
-        super().__init__(message)
-        self.code = code
-        self.details = details
+class ReclassifyError(Rejected):
+    """A rejected reclassification or undo."""
 
 
 def _naive_utc(value: datetime) -> datetime:

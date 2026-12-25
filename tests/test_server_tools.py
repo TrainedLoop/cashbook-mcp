@@ -109,14 +109,17 @@ async def test_tools_read_only_annotations(server):
     async with Client(server) as c:
         tools = await c.list_tools()
     assert {t.name for t in tools} == ALL_TOOL_NAMES
-    assert len(ALL_TOOL_NAMES) == 23
-    writers = {"reclassify_transactions", "undo_reclassification"}
+    assert len(ALL_TOOL_NAMES) == 30
+    writers = {
+        "reclassify_transactions", "undo_reclassification", "commit_import", "undo_import", "link_transfer",
+        "undo_transfer_link",
+    }  # fmt: skip
     for t in tools:
         assert t.annotations is not None, t.name
         if t.name in writers:
             a = t.annotations
             assert (a.read_only_hint, a.destructive_hint, a.idempotent_hint, a.open_world_hint) == (
-                False, False, True, False), t.name
+                False, False, t.name != "commit_import", False), t.name
         else:
             assert t.annotations.read_only_hint is True, t.name
 
@@ -196,8 +199,12 @@ async def test_every_tool_answers_with_connection_context(server):
         ("list_changes", {"limit": 5}),
         ("reclassify_transactions", {"ids": ["t-shop"], "kind": "refund"}),
         ("undo_reclassification", {"change_id": "{change_id}"}),
+        ("list_imports", {}),
+        ("list_transfer_links", {}),
     ]
-    assert {n for n, _ in calls} == ALL_TOOL_NAMES
+    # Tools that need a manual account; test_statement_to_totals covers them.
+    manual = {"preview_import", "commit_import", "undo_import", "link_transfer", "undo_transfer_link"}
+    assert {n for n, _ in calls} | manual == ALL_TOOL_NAMES
     async with Client(server) as c:
         change_id = None
         for name, args in calls:
@@ -208,6 +215,60 @@ async def test_every_tool_answers_with_connection_context(server):
             assert "error" not in out, (name, out)
             assert out["data_as_of"]["main"] == "2026-03-31T09:00:00+00:00", name
             assert [p["alias"] for p in out["connection_problems"]] == ["second"], name
+
+
+async def test_statement_to_totals(tmp_path, caplog):
+    """An owner's statement, through the protocol: preview, commit, link, totals, undo."""
+    mcp, db = _make(tmp_path)
+    caplog.set_level(logging.INFO, logger="cashbook-mcp")
+    try:
+        syncer = Syncer(
+            db, NoNetworkClient(), history_months=12, tz=TZ, now=lambda: NOW, tool_names=ALL_TOOL_NAMES
+        )
+        syncer.add_manual("global", "Global", "USD", "personal")
+        with db.write() as cur:
+            cur.execute("INSERT INTO fx_rates VALUES ('USD', DATE '2026-03-02', 5.60)")
+        rows = [
+            {"date": "2026-03-10", "amount": 1000.1, "description": "SECRET CLIENT", "external_id": "T-1"},
+            {"date": "2026-03-12", "amount": "-1000.10", "description": "To BRL"},
+        ]
+        statement = {
+            "alias": "global", "period_from": "2026-03-01", "period_to": "2026-03-31", "rows": rows,
+            "opening_balance": "0", "closing_balance": 0.5,
+        }  # fmt: skip
+        out = await call(mcp, "preview_import", statement)
+        assert (out["error"], out["difference"]) == ("does_not_add_up", "0.50")
+        preview = await call(mcp, "preview_import", statement | {"closing_balance": 0})
+        assert preview["new_count"] == 2 and preview["new_rows"][0]["amount"] == "1000.10"
+        done = await call(mcp, "commit_import", {"preview_id": preview["preview_id"]})
+        assert (done["stored"], done["balance"], done["linked"]) == (2, "0.00", [])
+        assert done["data_as_of"]["global"] == "2026-03-31"
+        assert "SECRET" not in caplog.text and "1000.1" not in caplog.text and "args={'alias': 'global'" in caplog.text
+        assert (await call(mcp, "commit_import", {"preview_id": preview["preview_id"]}))["error"] == "unknown_preview"
+
+        flow = await call(mcp, "cash_flow", {"date_from": "2026-03-10", "date_to": "2026-03-31"})
+        assert flow["totals"]["income_by_currency"] == {"USD": {"amount": "1000.10", "brl": "5600.56"}}
+        page = await call(mcp, "search_transactions", {"aliases": ["global"]})
+        assert (page["rows"][1]["currency"], page["rows"][1]["amount_brl"]) == ("USD", "5600.56")
+        out_id = page["rows"][0]["id"]
+        with db.write() as cur:
+            cur.execute(
+                "INSERT INTO transactions (id, alias, account_id, date, amount, currency, description, kind, "
+                "kind_reason, first_seen_at, last_seen_at, changed_at) VALUES ('brl-in', 'main', 'acc-main', "
+                "DATE '2026-03-13', 5500, 'BRL', 'x', 'income', 'sign', ?, ?, ?)",
+                [SEEN, SEEN, SEEN],
+            )
+        link = await call(mcp, "link_transfer", {"out_id": out_id, "in_id": "brl-in"})
+        assert (link["effective_rate"], link["official_rate"]) == ("5.4995", "5.6000")
+        assert [x["fx_result"] for x in (await call(mcp, "list_transfer_links"))["links"]] == ["-100.56"]
+        assert (await call(mcp, "undo_transfer_link", {"link_id": link["link_id"]}))["undone"] is True
+        undone = await call(mcp, "undo_import", {"import_id": done["import_id"]})
+        assert (undone["removed"], undone["kept"]) == (2, 0)
+        assert (await call(mcp, "list_imports"))["imports"][0]["undone_at"] is not None
+        out = await call(mcp, "preview_import", statement | {"alias": "main"})
+        assert (out["error"], out["manual_accounts"]) == ("not_manual", ["global"])
+    finally:
+        db.close()
 
 
 async def test_search_and_get_shapes(server):

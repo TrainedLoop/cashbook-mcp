@@ -14,8 +14,6 @@ INTERNAL_KINDS = ("internal_transfer", "card_bill_payment")
 # and business (owner draws, contributions) stay visible as money in or out of the scope.
 _INTERNAL_FLOWS = {"internal_transfer": "internal", "card_bill_payment": "card_payment"}
 UNCATEGORIZED = "uncategorized"
-# Money is only summed in this currency; rows in any other are counted apart.
-BASE_CURRENCY = "BRL"
 
 
 @dataclass

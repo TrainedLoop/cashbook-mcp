@@ -171,8 +171,51 @@ def test_disconnect_impact(env):
         "before_window": 300,
         "oldest_date": "2025-03-02",
         "window_start": "2025-11-06",
+        "manual": False,
     }
     assert env.client.get("/admin/api/connections/nope/disconnect-impact").status_code == 404
+
+
+# --- manual accounts ------------------------------------------------------------------------
+
+MANUAL = {"alias": "global", "name": "Global", "currency": "USD", "role": "business"}
+
+
+def test_add_manual_account(env):
+    env.login()
+    resp = env.send("POST", "/admin/api/connections/manual", MANUAL)
+    assert resp.status_code == 201 and resp.json() == {"alias": "global"}
+    assert ("add_manual", "global", "Global", "USD", "business") in env.syncer.calls
+    assert not any(c[0] == "load" for c in env.syncer.calls)
+
+
+def test_add_manual_account_needs_a_session_and_csrf(env):
+    assert env.client.post("/admin/api/connections/manual", json=MANUAL).status_code in (401, 403)
+    env.login()
+    assert env.send("POST", "/admin/api/connections/manual", MANUAL, csrf=None).status_code == 403
+    assert not any(c[0] == "add_manual" for c in env.syncer.calls)
+
+
+@pytest.mark.parametrize("body", [{}, {"alias": "global"}, MANUAL | {"currency": 1}, MANUAL | {"alias": None}])
+def test_add_manual_account_bad_body(env, body):
+    env.login()
+    assert env.send("POST", "/admin/api/connections/manual", body).status_code == 400
+
+
+@pytest.mark.parametrize("code", ["alias_taken", "name_invalid", "currency_invalid", "role_invalid"])
+def test_add_manual_account_validation(env, code):
+    env.login()
+    env.syncer.errors["add_manual"] = ValidationError(code)
+    resp = env.send("POST", "/admin/api/connections/manual", MANUAL)
+    assert resp.status_code == 422 and resp.json() == {"error": code}
+
+
+def test_manual_accounts_are_not_reloaded(env):
+    env.login()
+    env.syncer.manual.add("second")
+    resp = env.send("POST", "/admin/api/connections/second/reload")
+    assert resp.status_code == 409 and resp.json() == {"error": "manual_account"}
+    assert env.send("POST", "/admin/api/reload").json()["aliases"] == ["main"]
 
 
 # --- add connection -------------------------------------------------------------------------

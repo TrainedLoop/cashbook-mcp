@@ -2,6 +2,7 @@
 
 import dataclasses
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from cashbook_mcp.content import mask_number
@@ -10,6 +11,7 @@ from cashbook_mcp.presenter import iso_utc, problem_of
 from cashbook_mcp.store.db import Database
 
 from .filters import jsonable
+from .metrics import latest_rates
 
 _ACCOUNT_COLS = (
     "id, alias, item_id, type, subtype, name, number, balance, currency, credit_limit, available_credit"
@@ -23,6 +25,24 @@ _LOAN_COLS = (
     "id, alias, item_id, product_name, contract_amount, outstanding_balance, currency, "
     "installments_total, installments_remaining, next_due_date"
 )
+
+
+# Accounts filled by imports: the last day imported, and whether a statement gave a balance.
+MANUAL_COLS = (
+    "(SELECT c.imported_to FROM connections c WHERE c.alias = a.alias AND c.source = 'manual') AS balance_as_of, "
+    "(SELECT EXISTS (SELECT 1 FROM balance_snapshots b WHERE b.account_id = a.id) FROM connections c "
+    "WHERE c.alias = a.alias AND c.source = 'manual') AS balance_verified"
+)
+
+
+def value_accounts(accounts: list[dict], rates: dict[str, dict]) -> None:
+    """Add balance_brl to accounts in another currency; drop the manual fields from bank-fed ones."""
+    for a in accounts:
+        if a["currency"] in rates:
+            brl = Decimal(a["balance"]) * Decimal(rates[a["currency"]]["rate"])
+            a["balance_brl"] = str(brl.quantize(Decimal("0.01"), ROUND_HALF_UP))
+        if a["balance_verified"] is None:
+            del a["balance_as_of"], a["balance_verified"]
 
 
 def _rows(db: Database, sql: str, params: list[Any] | None = None) -> list[dict]:
@@ -62,7 +82,7 @@ def list_connections(db: Database) -> list[dict]:
     accounts: dict[str, list[dict]] = {}
     for a in _rows(
         db,
-        "SELECT a.id, a.alias, a.type, a.subtype, a.name, a.number, coalesce(s.purpose, 'regular') AS purpose "
+        "SELECT a.id, a.alias, a.type, a.subtype, a.name, a.number, a.currency, coalesce(s.purpose, 'regular') AS purpose "
         "FROM v_accounts a LEFT JOIN account_settings s ON s.account_id = a.id ORDER BY a.alias, a.name, a.id",
     ):
         # Tells apart accounts a bank names the same; the full number stays in list_accounts.
@@ -77,6 +97,8 @@ def list_connections(db: Database) -> list[dict]:
                 "alias": c.alias,
                 "bank": c.connector_name,
                 "role": c.role,
+                "source": c.source,
+                **({"imported_to": jsonable(c.imported_to)} if c.source == "manual" else {}),
                 "status": c.status,
                 "execution_status": c.execution_status,
                 "error_code": c.error_code,
@@ -99,7 +121,16 @@ def list_connections(db: Database) -> list[dict]:
 
 def list_accounts(db: Database, alias: str | None = None) -> list[dict]:
     where, params = _where([("alias = ?", alias)])
-    return _rows(db, f"SELECT {_ACCOUNT_COLS} FROM v_accounts {where} ORDER BY alias, type, name", params)
+    accounts = _rows(
+        db, f"SELECT {_ACCOUNT_COLS}, {MANUAL_COLS} FROM v_accounts a {where} ORDER BY alias, type, name", params
+    )
+    cur = db.read()
+    try:
+        rates = latest_rates(cur, {a["currency"] for a in accounts} - {"BRL"})
+    finally:
+        cur.close()
+    value_accounts(accounts, rates)
+    return accounts
 
 
 def list_bills(

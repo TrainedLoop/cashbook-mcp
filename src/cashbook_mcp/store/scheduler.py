@@ -34,12 +34,14 @@ class Scheduler:
         tz: ZoneInfo,
         now: Callable[[], datetime],
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        refresh_rates: Callable[[], Awaitable[object]] | None = None,
     ):
         self._syncer = syncer
         self._refresh_at = refresh_at
         self._tz = tz
         self._now = now
         self._sleep = sleep
+        self._refresh_rates = refresh_rates
         self.last_full_refresh: datetime | None = None
 
     @property
@@ -51,6 +53,7 @@ class Scheduler:
             await self._syncer.load_all()
         except Exception:
             log.exception("full refresh failed")
+        await self._rates()
         self.last_full_refresh = self._now()
 
     async def _check(self) -> None:
@@ -58,6 +61,16 @@ class Scheduler:
             await self._syncer.check_updates()
         except Exception:
             log.exception("update check failed")
+        await self._rates()
+
+    async def _rates(self) -> None:
+        """After the banks, so the currencies and dates they brought are covered."""
+        if self._refresh_rates is None:
+            return
+        try:
+            await self._refresh_rates()
+        except Exception:
+            log.exception("exchange rate refresh failed")
 
     async def run(self) -> None:
         await self._full()

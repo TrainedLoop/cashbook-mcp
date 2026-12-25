@@ -20,24 +20,29 @@ export interface Account {
   name: string;
   number?: string | null;
   purpose?: Purpose;
+  currency?: string;
 }
 
 const SUBTYPES: Record<string, string> = {
   CHECKING_ACCOUNT: "Checking",
   SAVINGS_ACCOUNT: "Savings",
   CREDIT_CARD: "Credit card",
+  MANUAL: "Manual",
 };
 
 /** Name plus kind and masked number: some banks give every account the same name. */
 export function accountLabel(a: Account): string {
   const kind = a.subtype ? (SUBTYPES[a.subtype] ?? null) : null;
-  return [a.name, kind, a.number].filter(Boolean).join(" · ");
+  return [a.name, kind, a.number, a.currency === "BRL" ? null : a.currency].filter(Boolean).join(" · ");
 }
 export type Role = "personal" | "business";
 export type Purpose = "regular" | "investment";
 export interface Connection {
   alias: string;
   role: Role;
+  /** manual: no provider feeds it; imported_to is the last day imported. */
+  source?: "pluggy" | "manual";
+  imported_to?: string | null;
   bank: string | null;
   status: string | null;
   execution_status: string | null;
@@ -79,6 +84,7 @@ export interface DisconnectImpact {
   before_window: number;
   oldest_date: string | null;
   window_start: string;
+  manual?: boolean;
 }
 export interface ServerInfo {
   last_full_refresh: string | null;
@@ -153,6 +159,8 @@ export const api = {
       item_id: itemId,
       ...(role ? { role } : {}),
     }),
+  addManual: (alias: string, name: string, currency: string, role: Role) =>
+    call<{ alias: string }>("POST", "/admin/api/connections/manual", { alias, name, currency, role }),
   setRole: (alias: string, role: Role) =>
     call<{ alias: string; role: Role }>("PATCH", `/admin/api/connections/${enc(alias)}`, { role }),
   setPurpose: (accountId: string, purpose: Purpose) =>
@@ -165,6 +173,9 @@ export const api = {
   server: () => call<ServerInfo>("GET", "/admin/api/server"),
   logout: () => call<{ signed_out: boolean }>("POST", "/admin/auth/logout"),
 };
+
+/** The currencies the server has an official rate for, plus BRL. */
+export const CURRENCIES = ["USD", "EUR", "BRL", "AUD", "CAD", "CHF", "DKK", "GBP", "JPY", "NOK", "SEK"];
 
 export const ALIAS_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
@@ -202,6 +213,9 @@ const MESSAGES: Record<string, string> = {
   pluggy_unavailable: "Pluggy is unavailable right now. Try again in a moment.",
   reload_in_progress: "A reload is already running.",
   role_invalid: "That role is not valid.",
+  currency_invalid: "That currency is not supported.",
+  name_invalid: "Give the account a name of up to 60 characters.",
+  manual_account: "A manual account has nothing to reload.",
   purpose_invalid: "That account type is not valid.",
   not_found: "That connection no longer exists.",
   csrf: "Your session looks out of date. Reload the page and try again.",

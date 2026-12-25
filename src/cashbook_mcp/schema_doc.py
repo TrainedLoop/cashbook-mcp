@@ -44,7 +44,8 @@ _TRANSACTION_DOCS: dict[str, str] = {
     "kind_reason": "Machine-readable reason for kind, e.g. matched_card_bill:<bill_id>, "
     "counterpart_is_own_account:<alias>, investment_account (the account's purpose is "
     "investment), manual:<batch id> (set by a reclassification), paired_with:<transaction id> (the other side of a "
-    "transfer between own accounts), pluggy_category:<category>, sign.",
+    "transfer between own accounts), linked:<transaction id> (the other side of a linked transfer or currency "
+    "conversion, see transfer_links), pluggy_category:<category>, sign.",
     "text_suspicious": "True if a text column of this row was flagged as a possible "
     "prompt injection (its value is wrapped in the suspicious marker).",
     "suspicion_reasons": "List of reasons the text was flagged; empty when not flagged.",
@@ -65,6 +66,10 @@ _FLOW_DOCS = {
     "pluggy_category_original": "Category as assigned by the data provider (English); null if none.",
     "category_overridden": "True when a manual category override replaces the provider's category. "
     "It never changes kind or totals.",
+    "fx_rate": "BRL per unit of currency used for amount_brl: the official closing sell rate (PTAX) of the "
+    "row's day, or the last one before it. 1 for BRL; null when no rate is stored.",
+    "amount_brl": "amount in BRL at fx_rate, signed. Equal to amount for BRL rows; an estimate for others; null "
+    "without a rate.",
     "role": "Role of the row's connection: personal or business.",
     "peer_role": "For internal_transfer and card_bill_payment rows: role of the other side "
     "(from kind_reason: paired transaction, own account, owner tax id on a bank account, or "
@@ -74,13 +79,13 @@ _FLOW_DOCS = {
     "flow": "Where the money went: income, spending, refund, from_business, to_business, "
     "from_personal, to_personal (transfers between personal and business connections, by "
     "direction), internal, investment, card_payment, one_off (kind one_off, either "
-    "direction: reported apart, never spending or income), or foreign (currency is not BRL, "
-    "counted apart). Never null. Outflows are spending, whatever the kind (even income or "
+    "direction: reported apart, never spending or income), or foreign (another currency with no "
+    "rate to convert it, counted apart). Never null. Outflows are spending, whatever the kind (even income or "
     "refund); inflows of kind purchase, fee or other are refund (they reduce spending); "
     "inflows of kind loan are internal.",
-    "spend_amount": "Contribution to spending: -amount for spending outflows, -amount "
+    "spend_amount": "Contribution to spending, in BRL: -amount_brl for spending outflows, -amount_brl "
     "(negative) for refunds, else 0.",
-    "income_amount": "amount for income rows, else 0.",
+    "income_amount": "amount_brl for income rows, else 0.",
 }
 
 COLUMN_DOCS: dict[str, dict[str, str]] = {
@@ -181,6 +186,8 @@ COLUMN_DOCS: dict[str, dict[str, str]] = {
         "consent_expires_at": "UTC timestamp when the bank consent expires.",
         "last_synced_at": "UTC timestamp of the last successful sync into this store.",
         "last_sync_error": "Error of the last failed sync, if any.",
+        "source": "pluggy (synced from the bank) or manual (filled by imports).",
+        "imported_to": "Manual connections: last day covered by a standing import.",
     },
     "account_settings": {
         "account_id": "Account the setting applies to (v_accounts.id).",
@@ -238,6 +245,42 @@ COLUMN_DOCS: dict[str, dict[str, str]] = {
         "Kind classification ignores it.",
         "change_id": "Batch that set it (classification_changes.change_id).",
     },
+    "imports": {
+        "import_id": "Import id (see list_imports, undo_import).",
+        "alias": _ROW_META["alias"],
+        "account_id": "Manual account filled (v_accounts.id).",
+        "created_at": "UTC timestamp of the import.",
+        "period_from": "First day of the statement.",
+        "period_to": "Last day of the statement.",
+        "opening_balance": "Balance before the first row, if the statement gave it.",
+        "closing_balance": "Balance after the last row, if the statement gave it.",
+        "verified": "True when the balances were given and the rows add up to them.",
+        "rows_new": "Rows stored by this import.",
+        "rows_known": "Rows of the statement that were already stored.",
+        "undone_at": "UTC timestamp when the import was undone, if it was.",
+    },
+    "import_items": {
+        "import_id": "Import (imports.import_id).",
+        "alias": _ROW_META["alias"],
+        "transaction_id": "Transaction the statement row became or matched (transactions.id).",
+        "external_id": "The bank's own id of the row, if the statement had one." + _UNTRUSTED,
+    },
+    "transfer_links": {
+        "link_id": "Link id (see undo_transfer_link).",
+        "out_id": "Money out (transactions.id).",
+        "in_id": "Money in (transactions.id).",
+        "out_alias": "Connection the money left.",
+        "in_alias": "Connection the money reached.",
+        "method": "auto (recognized by the server) or manual (set with link_transfer).",
+        "effective_rate": "BRL per foreign unit; units received per unit sent when neither side is BRL.",
+        "created_at": "UTC timestamp of the link.",
+        "undone_at": "UTC timestamp when the link was undone, if it was.",
+    },
+    "fx_rates": {
+        "currency": "ISO currency code.",
+        "day": "Business day of the rate.",
+        "rate": "BRL per unit: the Banco Central's PTAX closing sell rate.",
+    },
     "sync_runs": {
         "id": "Sync run id.",
         "alias": "Connection alias synced.",
@@ -259,7 +302,7 @@ for _view in list(COLUMN_DOCS):
 # report it, for an example month; a test checks that the three agree.
 PERSONAL_INCOME_SQL = (
     "SELECT coalesce(sum(income_amount), 0) "
-    "+ coalesce(sum(amount) FILTER (WHERE flow = 'from_business'), 0) AS income "
+    "+ coalesce(sum(amount_brl) FILTER (WHERE flow = 'from_business'), 0) AS income "
     "FROM v_flows WHERE role = 'personal' "
     "AND date BETWEEN DATE '2026-10-01' AND DATE '2026-10-31'"
 )
@@ -281,16 +324,18 @@ NOTES: list[str] = [
     ),
     (
         "Use v_flows for money totals: sum spend_amount for spending (refunds net out) and "
-        "income_amount for income, over BRL rows; filter role for personal or business. "
+        "income_amount for income, both in BRL; filter role for personal or business. "
         "Transfers between own accounts, card bill payments and investments have flow "
         "internal, card_payment or investment and contribute 0, so they are not "
-        "double-counted. Rows in another currency have flow foreign and are not summed."
+        "double-counted. Rows in another currency are valued by amount_brl at the official rate of "
+        "their day; never sum amount across currencies. Without a rate they have flow foreign "
+        "and contribute 0."
     ),
     (
         "Income per scope, as the tools report it: business and consolidated income is "
         "sum(income_amount) over the scope's rows; personal income also counts the money "
         "received from the business (flow from_business, reported apart too), that is "
-        "sum(income_amount) + sum(amount) where flow = 'from_business'. Personal income for "
+        "sum(income_amount) + sum(amount_brl) where flow = 'from_business'. Personal income for "
         "one month: " + PERSONAL_INCOME_SQL
     ),
     (
@@ -298,7 +343,7 @@ NOTES: list[str] = [
         "income = money in not otherwise classified; "
         "internal_transfer = transfer to or from one of the owner's own accounts "
         "(own account number or own CPF/CNPJ, or the same amount leaving one own account and "
-        "reaching another within 3 days); "
+        "reaching another within 3 days, or a linked currency conversion); "
         "card_bill_payment = payment of a credit-card bill (bank debit matched to a bill or to "
         "the same credit on the card, or the payment received on the card); "
         "refund = credit on a card account; "

@@ -22,7 +22,7 @@ import duckdb
 
 from cashbook_mcp.analysis.filters import today_in
 from cashbook_mcp.classify import classify
-from cashbook_mcp.content import prepare_text
+from cashbook_mcp.content import mask_number, prepare_text
 from cashbook_mcp.models import (
     PURPOSES,
     ROLES,
@@ -119,12 +119,6 @@ def _months_back(d: date, months: int) -> date:
     year, month = divmod(total, 12)
     month += 1
     return date(year, month, min(d.day, calendar.monthrange(year, month)[1]))
-
-
-def _mask(number: str | None) -> str | None:
-    if not number:
-        return None
-    return "****" + re.sub(r"\W", "", number)[-4:]
 
 
 def _account_keys(accounts: list[tuple[Any, Any, Any]]) -> tuple[set[tuple[str, str]], bool]:
@@ -530,7 +524,7 @@ class Syncer:
                 {
                     "name": prepare_text(a.get("name")) or "",
                     "type": a.get("type"),
-                    "number": _mask(a.get("number")),
+                    "number": mask_number(a.get("number")),
                 }
                 for a in accounts
             ],

@@ -78,6 +78,10 @@ class ItemPreview:
     status: str | None
     accounts: list[dict]
     suggested_role: Role
+    # Another stored connection to the same bank. certain: an account matched by number and owner;
+    # otherwise only the bank name did.
+    same_bank_as: str | None = None
+    same_bank_certain: bool = False
 
 
 @dataclass
@@ -121,6 +125,23 @@ def _mask(number: str | None) -> str | None:
     if not number:
         return None
     return "****" + re.sub(r"\W", "", number)[-4:]
+
+
+def _account_keys(accounts: list[tuple[Any, Any, Any]]) -> tuple[set[tuple[str, str]], bool]:
+    """(owner tax id, account number) of each bank account in (type, number, tax id) rows, digits
+    only, and whether every bank account had both. Cards are left out: their number is only the
+    last four digits. So are masked values."""
+    keys: set[tuple[str, str]] = set()
+    complete = True
+    bank = [(n, t) for kind, n, t in accounts if kind == "BANK"]
+    for number, tax_id in bank:
+        number_digits = re.sub(r"\D", "", str(number or "")).lstrip("0")
+        tax_digits = re.sub(r"\D", "", str(tax_id or ""))
+        if "*" in str(number) or not number_digits or len(tax_digits) not in (11, 14):
+            complete = False
+            continue
+        keys.add((tax_digits, number_digits))
+    return keys, complete and bool(bank)
 
 
 def suggest_role(accounts: list[dict]) -> Role:
@@ -499,9 +520,11 @@ class Syncer:
     async def preview(self, item_id: str) -> ItemPreview:
         item = await self._fetch_item(item_id)
         accounts = await self._client.list_accounts(item_id)
+        bank = _bank_name(item, [(a.get("type"), a.get("name")) for a in accounts])
+        same_bank_as, certain = self._same_bank(item_id, bank, accounts)
         return ItemPreview(
             item_id=item_id,
-            bank=_bank_name(item, [(a.get("type"), a.get("name")) for a in accounts]),
+            bank=bank,
             status=item.get("status"),
             accounts=[
                 {
@@ -512,7 +535,39 @@ class Syncer:
                 for a in accounts
             ],
             suggested_role=suggest_role(accounts),
+            same_bank_as=same_bank_as,
+            same_bank_certain=certain,
         )
+
+    def _same_bank(self, item_id: str, bank: str, accounts: list[dict]) -> tuple[str | None, bool]:
+        """(alias, certain) of another connection to the same bank: a bank authorized again can get
+        a new item id, and storing both counts its money twice. A shared account number and owner
+        is certain. The bank name only counts when either side has an account without them."""
+        keys, complete = _account_keys(
+            [(a.get("type"), a.get("number"), _doc(a.get("taxNumber"))) for a in accounts]
+        )
+        cur = self._db.read()
+        try:
+            rows = cur.execute(
+                "SELECT alias, type, number, owner_tax_id FROM accounts WHERE removed_at IS NULL"
+            ).fetchall()
+        finally:
+            cur.close()
+        same_name = None
+        for conn in self.connections():
+            if conn.item_id == item_id:
+                continue
+            stored, stored_complete = _account_keys([r[1:] for r in rows if r[0] == conn.alias])
+            if keys & stored:
+                return conn.alias, True
+            if (
+                same_name is None
+                and bank
+                and conn.connector_name == bank
+                and not (complete and stored_complete)
+            ):
+                same_name = conn.alias
+        return same_name, False
 
     async def add_connection(
         self, alias: str, item_id: str, *, role: Role | None = None, load: bool = True

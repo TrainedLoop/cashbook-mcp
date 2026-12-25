@@ -45,6 +45,7 @@ vi.mock("../api", async (importOriginal) => {
 
 import App from "../App";
 import { api, ApiError, type Connection, type FoundItem } from "../api";
+import { pendingItems, rememberItem } from "../pending";
 
 const m = vi.mocked(api);
 
@@ -77,6 +78,7 @@ const conn = (alias: string): Connection => ({
 
 beforeEach(() => {
   vi.resetAllMocks();
+  localStorage.clear();
   m.session.mockResolvedValue({ email: "o@example.com", csrf: "t", reauth_fresh: true });
   m.server.mockResolvedValue({
     last_full_refresh: null,
@@ -134,11 +136,11 @@ describe("connect with MeuPluggy", () => {
   it("warns, and leaves unchecked, a bank already connected under another alias", async () => {
     const user = userEvent.setup();
     m.connectToken.mockResolvedValue({ accessToken: "ct-1", connectorIds: [200] });
-    m.discover.mockResolvedValue({ items: [{ ...found("it1", "BANCO X"), same_bank_as: "banco-x" }] });
+    m.discover.mockResolvedValue({ items: [{ ...found("it1", "BANCO X"), same_bank_as: "banco-x", same_bank_certain: true }] });
     await openWidget(user);
     await user.click(await screen.findByRole("button", { name: /widget ct-1/ }));
 
-    expect(await screen.findByText(/may count its money twice/)).toBeInTheDocument();
+    expect(await screen.findByText(/is already connected as/)).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Connect BANCO X" })).not.toBeChecked();
     expect(screen.getByRole("button", { name: "Add 0 banks" })).toBeDisabled();
   });
@@ -187,7 +189,80 @@ describe("connect with MeuPluggy", () => {
   });
 });
 
+describe("banks authorized but not added", () => {
+  it("keeps the item until it is added, and finishes it later", async () => {
+    const user = userEvent.setup();
+    m.connectToken.mockResolvedValue({ accessToken: "ct-1", connectorIds: [200] });
+    m.discover.mockReturnValueOnce(new Promise(() => {})); // the page is closed before the answer
+    const first = render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Connect with MeuPluggy" }));
+    await user.click(screen.getByRole("button", { name: "Connect with MeuPluggy" }));
+    await user.click(await screen.findByRole("button", { name: /widget ct-1/ }));
+    expect(pendingItems()).toEqual(["it1"]);
+    first.unmount();
+
+    window.history.pushState({}, "", "/admin");
+    m.discover.mockResolvedValue({ items: [found("it1", "XP")] });
+    m.addConnection.mockResolvedValue({ alias: "xp", started: true });
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Finish adding" }));
+    await user.click(await screen.findByRole("button", { name: "Add 1 bank" }));
+    await waitFor(() => expect(m.addConnection).toHaveBeenCalledWith("xp", "it1", "personal"));
+    expect(await screen.findByRole("heading", { name: "Connections" })).toBeInTheDocument();
+    expect(pendingItems()).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Finish adding" })).not.toBeInTheDocument();
+  });
+
+  it("discards them on request", async () => {
+    const user = userEvent.setup();
+    rememberItem("it1");
+    rememberItem("it2");
+    render(<App />);
+    expect(await screen.findByText(/authorized 2 banks/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(pendingItems()).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Finish adding" })).not.toBeInTheDocument();
+  });
+
+  it("forgets items already connected or gone, and keeps the ones Pluggy could not answer for", async () => {
+    ["it1", "it2", "it3"].forEach(rememberItem);
+    m.discover.mockResolvedValue({
+      items: [
+        found("it1", "XP", "xp"),
+        { ...found("it2", ""), error: "item_unknown" },
+        { ...found("it3", ""), error: "pluggy_unavailable" },
+      ],
+    });
+    window.history.pushState({}, "", "/admin/connect?resume=1");
+    render(<App />);
+    expect(await screen.findByText(/Pluggy is unavailable right now/)).toBeInTheDocument();
+    expect(m.discover).toHaveBeenCalledWith(["it1", "it2", "it3"]);
+    expect(pendingItems()).toEqual(["it3"]);
+  });
+
+  it("ignores a damaged list", () => {
+    localStorage.setItem("cashbook.pending-items", "{nope");
+    expect(pendingItems()).toEqual([]);
+    localStorage.setItem("cashbook.pending-items", '["ok-1", 7, "../x"]');
+    expect(pendingItems()).toEqual(["ok-1"]);
+  });
+});
+
 describe("add existing item", () => {
+  it("warns when it may be a bank that is already connected", async () => {
+    const user = userEvent.setup();
+    m.preview.mockResolvedValue({
+      item_id: "abc-123", bank: "BANCO TESTE", status: "UPDATED", accounts: [],
+      same_bank_as: "teste", same_bank_certain: false,
+    });
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Add existing item" }));
+    await user.type(screen.getByLabelText("Alias"), "main");
+    await user.type(screen.getByLabelText("Item id"), "abc-123");
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    expect(await screen.findByText(/may be the same bank as/)).toHaveTextContent("teste");
+  });
+
   it("previews, then confirms", async () => {
     const user = userEvent.setup();
     m.preview.mockResolvedValue({

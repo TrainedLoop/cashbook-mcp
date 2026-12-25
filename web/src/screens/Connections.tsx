@@ -3,6 +3,7 @@ import { api, errorMessage, type Connection, type Purpose, type Role } from "../
 import DisconnectDialog from "../components/DisconnectDialog";
 import { formatTime } from "../components/ServerFooter";
 import StatusBadge from "../components/StatusBadge";
+import { forgetItems, pendingItems } from "../pending";
 
 export const POLL_MS = 3000;
 export const POLL_MAX_MS = 2 * 60 * 1000;
@@ -11,12 +12,14 @@ interface Props {
   disconnecting: string | null;
   onDisconnect: (alias: string | null) => void;
   onConnect: () => void;
+  onResume: () => void;
   onAddExisting: () => void;
 }
 
-export default function Connections({ disconnecting, onDisconnect, onConnect, onAddExisting }: Props) {
+export default function Connections({ disconnecting, onDisconnect, onConnect, onResume, onAddExisting }: Props) {
   const [rows, setRows] = useState<Connection[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [unfinished, setUnfinished] = useState(pendingItems);
   // Polling runs while something syncs, until this deadline; opening the screen and every reload extends it.
   const deadline = useRef(Date.now() + POLL_MAX_MS);
 
@@ -87,6 +90,27 @@ export default function Connections({ disconnecting, onDisconnect, onConnect, on
           <button type="button" onClick={() => reload()} disabled={!rows?.length}>Reload now</button>
         </div>
         {error && <p role="alert" className="error">{error}</p>}
+        {unfinished.length > 0 && (
+          <div className="hint">
+            <p>
+              {unfinished.length === 1
+                ? "You authorized a bank but did not finish adding it."
+                : `You authorized ${unfinished.length} banks but did not finish adding them.`}
+            </p>
+            <div className="actions">
+              <button type="button" onClick={onResume}>Finish adding</button>
+              <button
+                type="button"
+                onClick={() => {
+                  forgetItems(unfinished);
+                  setUnfinished([]);
+                }}
+              >
+                Discard
+              </button>
+            </div>
+          </div>
+        )}
         {rows && rows.length === 0 && <p className="muted">No connections yet.</p>}
         <ul className="list">
           {rows?.map((c) => (

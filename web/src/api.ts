@@ -49,14 +49,16 @@ export interface ItemPreview {
   status: string | null;
   accounts: { name: string; type: string | null; number: string | null }[];
   suggested_role?: Role;
+  /** Another stored connection to the same bank: adding this one too may count its money twice. */
+  same_bank_as?: string | null;
+  /** True when an account matched by number and owner, false when only the bank name did. */
+  same_bank_certain?: boolean;
 }
 /** A preview from discover: `alias` when already connected, `error` when it cannot be added. */
 export interface FoundItem extends Omit<ItemPreview, "bank"> {
   bank: string | null;
   alias: string | null;
   error: string | null;
-  /** A stored connection to the same bank: adding this one too may count its money twice. */
-  same_bank_as?: string | null;
 }
 export interface DisconnectImpact {
   alias: string;

@@ -347,6 +347,8 @@ def test_preview(env):
         "status": "UPDATED",
         "accounts": [{"name": "Checking", "type": "BANK", "number": "****2345"}],
         "suggested_role": "personal",
+        "same_bank_as": None,
+        "same_bank_certain": False,
     }
     assert env.syncer.calls == [("preview", "item-9")]
 
@@ -379,11 +381,13 @@ def test_discover_previews_each_item_and_marks_stored_ones(env):
         "accounts": [{"name": "Checking", "type": "BANK", "number": "****2345"}],
         "error": None,
         "suggested_role": "personal",
+        "same_bank_as": None,
+        "same_bank_certain": False,
     }
     assert resp.json() == {
         "items": [
-            {**preview, "item_id": "item-9", "alias": None, "same_bank_as": None},
-            {**preview, "item_id": "item-1", "alias": "main", "same_bank_as": None},
+            {**preview, "item_id": "item-9", "alias": None},
+            {**preview, "item_id": "item-1", "alias": "main"},
         ]
     }
     assert env.syncer.calls == [("preview", "item-9"), ("preview", "item-1")]
@@ -399,20 +403,25 @@ def test_discover_reports_errors_per_item(env, error, code):
     resp = env.send("POST", "/admin/api/connections/discover", {"item_ids": ["item-9"]})
     assert resp.status_code == 200
     assert resp.json() == {
-        "items": [{"item_id": "item-9", "bank": None, "status": None, "accounts": [], "alias": None, "error": code, "same_bank_as": None}]
+        "items": [
+            {
+                "item_id": "item-9", "bank": None, "status": None, "accounts": [], "alias": None,
+                "error": code, "same_bank_as": None, "same_bank_certain": False,
+            }
+        ]
     }
     assert "secrets" not in resp.text
 
 
-def test_discover_flags_a_bank_that_is_already_connected(env):
-    # Authorizing a bank again can give it a new item id; storing it may count the money twice.
+def test_previews_carry_the_same_bank_warning(env):
     env.login()
-    env.syncer.preview_result = dataclasses.replace(env.syncer.preview_result, bank="Bank")
-    resp = env.send("POST", "/admin/api/connections/discover", {"item_ids": ["item-1", "item-9"]})
-    assert resp.status_code == 200
-    by_id = {i["item_id"]: i for i in resp.json()["items"]}
-    assert by_id["item-1"]["alias"] == "main" and by_id["item-1"]["same_bank_as"] is None
-    assert by_id["item-9"]["same_bank_as"] == "main"
+    env.syncer.preview_result = dataclasses.replace(
+        env.syncer.preview_result, same_bank_as="main", same_bank_certain=True
+    )
+    found = env.send("POST", "/admin/api/connections/discover", {"item_ids": ["item-9"]}).json()["items"][0]
+    single = env.send("POST", "/admin/api/connections/preview", {"item_id": "item-9"}).json()
+    for entry in (found, single):
+        assert entry["same_bank_as"] == "main" and entry["same_bank_certain"] is True
 
 
 @pytest.mark.parametrize("body", [{}, {"item_ids": []}, {"item_ids": "item-9"}, {"item_ids": ["a"] * 21}])

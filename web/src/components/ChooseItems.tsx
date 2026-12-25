@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { ALIAS_HINT, ApiError, api, errorMessage, normalizeAlias, suggestAlias, type FoundItem, type Role } from "../api";
+import { forgetItems } from "../pending";
+import SameBankWarning from "./SameBankWarning";
 
 interface Props {
   items: FoundItem[];
@@ -50,6 +52,7 @@ export default function ChooseItems({ items, onDone, onCancel }: Props) {
       used.add(alias);
       try {
         await api.addConnection(alias, id, row.role);
+        forgetItems([id]);
         update(id, { added: alias, error: null });
       } catch (e) {
         update(id, { error: errorMessage(e) });
@@ -65,10 +68,11 @@ export default function ChooseItems({ items, onDone, onCancel }: Props) {
   const allConnected = items.length > 0 && items.every((i) => i.alias !== null);
   return (
     <section className="card">
-      <h1>Add this bank</h1>
+      <h1>{items.length > 1 ? "Add these banks" : "Add this bank"}</h1>
       {anyAddable && (
         <p className="muted">
-          MeuPluggy authorizes one bank at a time. Give this one an alias, then connect again for the next bank.
+          MeuPluggy authorizes one bank at a time. Give {items.length > 1 ? "each one" : "this one"} an alias, then
+          connect again for the next bank.
         </p>
       )}
       <ul className="list">
@@ -86,11 +90,12 @@ export default function ChooseItems({ items, onDone, onCancel }: Props) {
                 </ul>
               )}
               {item.alias && <p className="muted">Connected as <strong>{item.alias}</strong>.</p>}
-              {row && !row.added && item.same_bank_as && (
-                <p className="error">
-                  {bank} is already connected as <strong>{item.same_bank_as}</strong>. Adding it again may count its
-                  money twice.
-                </p>
+              {row && !row.added && (
+                <SameBankWarning
+                  bank={bank}
+                  same_bank_as={item.same_bank_as}
+                  same_bank_certain={item.same_bank_certain}
+                />
               )}
               {item.error && <p className="error">{errorMessage(new ApiError(422, item.error))}</p>}
               {row?.added && <p>Added as <strong>{row.added}</strong>.</p>}
@@ -137,7 +142,7 @@ export default function ChooseItems({ items, onDone, onCancel }: Props) {
           );
         })}
       </ul>
-      {allConnected && <p className="muted">This bank is already connected.</p>}
+      {allConnected && <p className="muted">{items.length > 1 ? "These banks are" : "This bank is"} already connected.</p>}
       <div className="actions">
         <button type="button" onClick={anyAddable ? onCancel : onDone}>Back</button>
         {anyAddable && (

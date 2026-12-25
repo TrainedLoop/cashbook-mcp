@@ -1,9 +1,12 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PluggyConnect } from "react-pluggy-connect";
 import { api, errorMessage, type ConnectTokenResponse, type FoundItem } from "../api";
 import ChooseItems from "../components/ChooseItems";
+import { forgetItems, pendingItems, rememberItem } from "../pending";
 
 interface Props {
+  /** Go straight to the banks authorized earlier but not added. */
+  resume: boolean;
   onDone: () => void;
   onCancel: () => void;
 }
@@ -14,13 +17,16 @@ type Phase =
   | { kind: "finding" }
   | { kind: "choose"; items: FoundItem[] };
 
+// Errors that will not go away: the item cannot be added, so there is nothing to resume.
+const GONE = ["item_unknown", "item_not_meupluggy"];
+
 const NOT_COMPLETED = "The connection did not complete. Try again.";
 
 /**
  * MeuPluggy authorizes one bank per widget run: each bank linked there becomes its own item, all
  * under the same login. The owner runs the widget once per bank and names each new item here.
  */
-export default function Connect({ onDone, onCancel }: Props) {
+export default function Connect({ resume, onDone, onCancel }: Props) {
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
   // Set once the widget reported success or an error, so its closing afterwards changes nothing.
@@ -45,17 +51,29 @@ export default function Connect({ onDone, onCancel }: Props) {
     setPhase({ kind: "idle" });
   }
 
-  async function found(created: string) {
+  function found(created: string) {
     settled.current = true;
+    rememberItem(created); // before any request, so closing the page now loses nothing
+    void choose([created]);
+  }
+
+  async function choose(ids: string[]) {
     setError(null);
     setPhase({ kind: "finding" });
     try {
-      setPhase({ kind: "choose", items: (await api.discover([created])).items });
+      const { items } = await api.discover(ids);
+      forgetItems(items.filter((i) => i.alias !== null || GONE.includes(i.error ?? "")).map((i) => i.item_id));
+      setPhase({ kind: "choose", items });
     } catch (e) {
       setError(errorMessage(e));
       setPhase({ kind: "idle" });
     }
   }
+
+  useEffect(() => {
+    const ids = resume ? pendingItems() : [];
+    if (ids.length > 0) void choose(ids);
+  }, [resume]);
 
   if (phase.kind === "choose") return <ChooseItems items={phase.items} onDone={onDone} onCancel={onCancel} />;
 
@@ -76,7 +94,7 @@ export default function Connect({ onDone, onCancel }: Props) {
           connectToken={phase.token.accessToken}
           includeSandbox={false}
           connectorIds={phase.token.connectorIds}
-          onSuccess={(data) => void found(data.item.id)}
+          onSuccess={(data) => found(data.item.id)}
           onError={failed}
           onClose={() => {
             if (!settled.current) setPhase({ kind: "idle" });

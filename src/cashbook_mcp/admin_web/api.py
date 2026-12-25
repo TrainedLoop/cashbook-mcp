@@ -618,13 +618,13 @@ def admin_routes(ctx: AdminContext) -> list[Route]:
             return _error("bad_request", 400)
         if not all(isinstance(i, str) and _ITEM_ID.fullmatch(i) for i in ids):
             return _error("item_unknown", 422)
-        conns = await asyncio.to_thread(ctx.syncer.connections)
-        stored = {c.item_id: c.alias for c in conns}
+        stored = {c.item_id: c.alias for c in await asyncio.to_thread(ctx.syncer.connections)}
         items = []
         for item_id in dict.fromkeys(ids):
             entry: dict[str, Any] = {
                 "item_id": item_id, "bank": None, "status": None, "accounts": [],
                 "alias": stored.get(item_id), "error": None, "same_bank_as": None,
+                "same_bank_certain": False,
             }  # fmt: skip
             try:
                 entry |= dataclasses.asdict(await ctx.syncer.preview(item_id)) | {"item_id": item_id}
@@ -633,11 +633,6 @@ def admin_routes(ctx: AdminContext) -> list[Route]:
             except PluggyError as exc:
                 log.warning("admin discover failed status=%s", exc.status)
                 entry["error"] = "pluggy_unavailable"
-            # A bank authorized again can get a new item id: warn before it is stored twice.
-            if entry["alias"] is None and entry["bank"]:
-                entry["same_bank_as"] = next(
-                    (c.alias for c in conns if c.connector_name == entry["bank"]), None
-                )
             items.append(entry)
         return _json({"items": items})
 

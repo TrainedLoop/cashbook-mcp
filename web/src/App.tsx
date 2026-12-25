@@ -7,19 +7,21 @@ import Connections from "./screens/Connections";
 import SignIn from "./screens/SignIn";
 
 type State = { kind: "loading" } | { kind: "signed-out" } | { kind: "error" } | { kind: "in"; email: string };
-type Route = { view: "list" | "connect" | "add"; disconnect: string | null };
+type Route = { view: "list" | "connect" | "resume" | "add"; disconnect: string | null };
 
 /** The screen lives in the URL so a re-auth round trip (login?next=...) returns to it. */
 function readRoute(): Route {
   const path = window.location.pathname.replace(/\/+$/, "");
-  const disconnect = new URLSearchParams(window.location.search).get("disconnect");
-  if (path === "/admin/connect") return { view: "connect", disconnect: null };
+  const query = new URLSearchParams(window.location.search);
+  const disconnect = query.get("disconnect");
+  if (path === "/admin/connect") return { view: query.has("resume") ? "resume" : "connect", disconnect: null };
   if (path === "/admin/add") return { view: "add", disconnect: null };
   return { view: "list", disconnect: disconnect || null };
 }
 
 export function routeUrl(r: Route): string {
   if (r.view === "connect") return "/admin/connect";
+  if (r.view === "resume") return "/admin/connect?resume=1";
   if (r.view === "add") return "/admin/add";
   return r.disconnect ? `/admin?disconnect=${encodeURIComponent(r.disconnect)}` : "/admin";
 }
@@ -73,10 +75,18 @@ export default function App() {
               disconnecting={route.disconnect}
               onDisconnect={(alias) => go({ view: "list", disconnect: alias })}
               onConnect={() => go({ view: "connect", disconnect: null })}
+              onResume={() => go({ view: "resume", disconnect: null })}
               onAddExisting={() => go({ view: "add", disconnect: null })}
             />
           )}
-          {route.view === "connect" && <Connect onDone={() => go(list)} onCancel={() => go(list)} />}
+          {(route.view === "connect" || route.view === "resume") && (
+            <Connect
+              key={route.view}
+              resume={route.view === "resume"}
+              onDone={() => go(list)}
+              onCancel={() => go(list)}
+            />
+          )}
           {route.view === "add" && <AddExisting onDone={() => go(list)} onCancel={() => go(list)} />}
           <ServerFooter />
         </>

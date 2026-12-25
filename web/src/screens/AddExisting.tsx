@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { ALIAS_HINT, api, errorMessage, normalizeAlias, type ItemPreview, type Role } from "../api";
+import SameBankWarning from "../components/SameBankWarning";
+import { forgetItems } from "../pending";
 
 interface Props {
   onDone: () => void;
@@ -43,6 +45,7 @@ export default function AddExisting({ onDone, onCancel }: Props) {
       const alias = normalizeAlias(rawAlias);
       if (!alias || !preview) return;
       await api.addConnection(alias, preview.item_id, role);
+      forgetItems([preview.item_id]);
       onDone();
     });
 
@@ -84,6 +87,11 @@ export default function AddExisting({ onDone, onCancel }: Props) {
               <li key={i}>{a.name}{a.number ? ` (${a.number})` : ""}</li>
             ))}
           </ul>
+          <SameBankWarning
+            bank={preview.bank}
+            same_bank_as={preview.same_bank_as}
+            same_bank_certain={preview.same_bank_certain}
+          />
           <label className="field">
             <span>Role</span>
             <select value={role} onChange={(e) => setRole(e.target.value as Role)}>

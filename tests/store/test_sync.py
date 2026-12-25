@@ -443,6 +443,66 @@ async def test_preview_masks_numbers(syncer, fake):
     ]
 
 
+async def _same_bank(syncer, item_id):
+    p = await syncer.preview(item_id)
+    return p.same_bank_as, p.same_bank_certain
+
+
+async def test_same_bank_is_matched_by_account_number_and_owner(syncer, fake):
+    fake.add_item("item-a")
+    fake.add_item("item-b")
+    assert await _same_bank(syncer, "item-a") == (None, False)
+    await syncer.add_connection("a", "item-a")
+    assert await _same_bank(syncer, "item-a") == (None, False)  # never itself
+
+    # The bank authorized again: renamed, and the number formatted another way.
+    account = fake.accounts["item-b"][0]
+    account["name"] = "Renamed Bank"
+    account["number"] = "1/12345"
+    account["taxNumber"] = "111.111.111-11"
+    assert await _same_bank(syncer, "item-b") == ("a", True)
+
+    # Another bank whose account has the same name, or the same number under another owner.
+    account["name"] = "Checking"
+    account["number"] = "0002-99999"
+    assert await _same_bank(syncer, "item-b") == (None, False)
+    account["number"] = "0001-12345"
+    account["taxNumber"] = "22222222222"
+    assert await _same_bank(syncer, "item-b") == (None, False)
+
+
+@pytest.mark.parametrize(
+    "missing", [{"number": None}, {"taxNumber": None}, {"number": "****2345"}, {"taxNumber": "***.111.111-**"}]
+)
+async def test_same_bank_falls_back_to_the_name(syncer, fake, missing):
+    fake.add_item("item-a")
+    fake.add_item("item-b")
+    await syncer.add_connection("a", "item-a")
+    fake.accounts["item-b"][0].update(missing)
+    assert await _same_bank(syncer, "item-b") == ("a", False)
+    fake.accounts["item-b"][0]["name"] = "Other Bank"
+    assert await _same_bank(syncer, "item-b") == (None, False)
+
+
+async def test_same_bank_uses_the_name_before_the_first_load(syncer, fake):
+    fake.add_item("item-a")
+    fake.add_item("item-b")
+    await syncer.add_connection("a", "item-a", load=False)
+    assert await _same_bank(syncer, "item-b") == ("a", False)
+
+
+async def test_same_bank_ignores_the_last_digits_of_cards(syncer, fake):
+    fake.add_item("item-a")
+    fake.add_item("item-b")
+    for item in ("item-a", "item-b"):
+        fake.accounts[item] = [a for a in fake.accounts[item] if a["type"] == "CREDIT"]
+        fake.accounts[item][0]["taxNumber"] = "11111111111"
+    await syncer.add_connection("a", "item-a")
+    assert await _same_bank(syncer, "item-b") == ("a", False)
+    fake.accounts["item-b"][0]["name"] = "Other Card"
+    assert await _same_bank(syncer, "item-b") == (None, False)
+
+
 async def test_bank_name_comes_from_the_accounts(syncer, fake):
     fake.add_item("item-a")
     fake.accounts["item-a"].reverse()  # the card first: the checking account still names the bank

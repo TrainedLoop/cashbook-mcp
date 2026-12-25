@@ -6,6 +6,7 @@
 CREATE TABLE classification_change_items (
     change_id               VARCHAR NOT NULL,
     transaction_id          VARCHAR NOT NULL,
+    alias                   VARCHAR NOT NULL,  -- disconnecting the connection deletes its rows
     kind_changed            BOOLEAN NOT NULL,
     old_kind                VARCHAR,
     old_kind_change_id      VARCHAR,

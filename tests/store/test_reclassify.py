@@ -353,3 +353,24 @@ def test_undo_of_a_legacy_dropping_batch_does_not_overwrite_a_newer_batch(db):
 
     assert undo(db, old["change_id"], now=NOW)["reverted"] == 0
     assert _category(db) == ("Education", new["change_id"])
+
+
+def test_undo_follows_a_dropping_batch_that_was_undone_meanwhile(db):
+    with db.write() as c:
+        c.execute("UPDATE transactions SET pluggy_category = 'Groceries' WHERE id = 't-1'")
+    a = _cat(db, "Rent", NOW)
+    b = _cat(db, "Groceries", NOW + timedelta(minutes=1))  # drops the override
+    c3 = _cat(db, "Education", NOW + timedelta(minutes=2))
+    assert undo(db, b["change_id"], now=NOW)["reverted"] == 0  # C owns it
+    assert undo(db, c3["change_id"], now=NOW)["reverted"] == 1
+    assert _category(db) == ("Rent", a["change_id"])  # only A still stands
+
+
+def test_undo_stops_at_a_dropping_batch_that_still_stands(db):
+    with db.write() as c:
+        c.execute("UPDATE transactions SET pluggy_category = 'Groceries' WHERE id = 't-1'")
+    _cat(db, "Rent", NOW)
+    _cat(db, "Groceries", NOW + timedelta(minutes=1))
+    c3 = _cat(db, "Education", NOW + timedelta(minutes=2))
+    assert undo(db, c3["change_id"], now=NOW)["reverted"] == 1
+    assert _category(db) is None

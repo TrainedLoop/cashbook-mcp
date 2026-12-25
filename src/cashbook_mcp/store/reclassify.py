@@ -4,8 +4,9 @@ A batch sets a kind, a category or both. Kinds and categories live in separate o
 that changes one never erases the other. The override tables hold the live state; the journal makes every
 batch auditable and undoable. Before changing anything, a batch journals per transaction the override it
 replaces (classification_change_items), and undoing it puts that previous manual label back, not the
-automatic one; batches journaled before that table existed fall back to removing their overrides. A newer batch replaces an older override of the same transaction and field,
-and undoing a batch only removes overrides that still point to it. A category override only relabels the
+automatic one; batches journaled before that table existed fall back to removing their overrides. A newer
+batch replaces an older override of the same transaction and field, and undoing a batch only touches
+transactions it still owns. A category override only relabels the
 transaction in groupings and filters (v_flows.pluggy_category); it never changes the kind or the totals.
 Timestamps in the store are naive UTC.
 """
@@ -178,15 +179,19 @@ def reclassify(
             "VALUES (?, ?, ?, ?, ?, ?)",
             [change_id, created, kind, category, note, len(todo)],
         )
+        # A batch that dropped the override left no row to point at, but undo has to know it was there.
+        for tid, dropper in _standing_drops(cur, [i for i in cat_todo if i not in category_rows]).items():
+            category_rows[tid] = (None, dropper)
         # The journal of what each transaction had before, written before any override changes.
         cur.executemany(
-            "INSERT INTO classification_change_items (change_id, transaction_id, kind_changed, old_kind, "
+            "INSERT INTO classification_change_items (change_id, transaction_id, alias, kind_changed, old_kind, "
             "old_kind_change_id, category_changed, category_dropped, old_category, old_category_change_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 [
                     change_id,
                     i,
+                    live[i][0],
                     i in kind_todo,
                     kind_rows[i][0] if i in kind_todo and i in kind_rows else None,
                     kind_rows[i][1] if i in kind_todo and i in kind_rows else None,
@@ -234,6 +239,22 @@ def reclassify(
                 change |= {"old_category": categories.get(i, live[i][2]), "new_category": category}
             changes.append(change)
         return {"change_id": change_id, "count": len(todo), "changes": changes}
+
+
+def _standing_drops(cur, ids: list[str]) -> dict[str, str]:
+    """Per transaction, the newest standing batch that dropped its category override."""
+    if not ids:
+        return {}
+    return dict(
+        cur.execute(
+            "SELECT i.transaction_id, i.change_id FROM classification_change_items i "
+            "JOIN classification_changes c ON c.change_id = i.change_id "
+            f"WHERE i.transaction_id IN ({', '.join('?' for _ in ids)}) AND i.category_dropped "
+            "AND c.undone_at IS NULL "
+            "QUALIFY row_number() OVER (PARTITION BY i.transaction_id ORDER BY c.created_at DESC, c.rowid DESC) = 1",
+            ids,
+        ).fetchall()
+    )
 
 
 def _previous(cur, change_id: str, tid: str, field: str, old, old_cid):
@@ -305,7 +326,8 @@ def _drop_legacy(cur, change_id: str) -> list[str]:
 def _superseded(cur, change_id: str, tid: str) -> bool:
     """Whether a newer, still-standing batch also changed the category of this transaction.
 
-    A dropping batch leaves no row to point at, so ownership of "no override" is decided by order (insertion order breaks timestamp ties; ids are random)."""
+    A dropping batch leaves no row to point at, so ownership of "no override" is decided by order
+    (insertion order breaks timestamp ties; ids are random)."""
     return (
         cur.execute(
             "SELECT 1 FROM classification_change_items i "

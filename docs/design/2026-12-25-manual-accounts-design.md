@@ -1,6 +1,6 @@
 # cashbook-mcp v0.3: manual accounts and foreign currency
 
-Status: proposed
+Status: accepted
 Date: 2026-12-25
 Builds on: [2026-11-06-cashbook-v0.2-design.md](2026-11-06-cashbook-v0.2-design.md)
 
@@ -89,10 +89,7 @@ Totals stay in BRL and gain a breakdown when there is more than one currency:
 
 ## Rollout
 
-1. **0.3.0:** manual accounts and import. Foreign amounts are visible in their own currency and stay out of the BRL totals.
-2. **0.4.0:** links, rates and BRL totals, together.
-
-Both are additive migrations.
+One release, 0.3.0, with an additive migration. Manual accounts, import, links, rates and BRL totals ship together: any part alone would hide income or count it twice.
 
 ## Open questions
 

@@ -1,18 +1,41 @@
+# Minor and patch updates arrive as one weekly PR per ecosystem; majors stay
+# separate so their release notes get read. New releases wait a few days, so a
+# broken or compromised one has time to be pulled (security updates don't wait).
 version: 2
 updates:
   - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      python:
+        update-types: ["minor", "patch"]
+        # DuckDB gets its own PR: every version needs a review of the SQL
+        # sandbox lists (see test_duckdb_function_snapshot).
+        exclude-patterns: ["duckdb"]
   - package-ecosystem: "npm"
     directory: "/web"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      web:
+        update-types: ["minor", "patch"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # Node majors are moved by hand, together with ci.yml, from LTS to LTS.
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
